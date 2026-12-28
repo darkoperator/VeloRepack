@@ -1,0 +1,360 @@
+//! The summary of what the user changed, with secrets masked.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{FilePolicy, Protection, Settings};
+use crate::catalog::{Catalog, TRIAGE};
+
+/// One line of the summary of what the user changed. Holds no secrets.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Change {
+    pub label: String,
+    pub detail: String,
+}
+
+/// What the user changed, in the order the screen shows it.
+pub fn changes(before: &Settings, after: &Settings) -> Vec<Change> {
+    let mut out = Vec::new();
+    let mut add = |label: &str, detail: String| {
+        out.push(Change {
+            label: label.into(),
+            detail,
+        })
+    };
+    let from_to = |a: &str, b: &str| format!("{a} to {b}");
+    let folder = |path: &str, empty: &str| if path.is_empty() { empty } else { path }.to_owned();
+
+    if before.output_folder != after.output_folder {
+        let show = |s: &Settings| folder(&s.output_folder, "working folder");
+        add("Output folder", from_to(&show(before), &show(after)));
+    }
+    if before.temp_folder != after.temp_folder {
+        let show = |s: &Settings| folder(&s.temp_folder, "system temp folder");
+        add("Temp folder", from_to(&show(before), &show(after)));
+    }
+
+    let (was, now) = (&before.protection, &after.protection);
+    let kind = |p: &Protection| match p {
+        Protection::None => "None".to_owned(),
+        Protection::Password(_) => "Password".to_owned(),
+        Protection::Certificate(_) => "Certificate".to_owned(),
+        Protection::Unsupported(scheme) => scheme.clone(),
+    };
+    if kind(was) != kind(now) {
+        add("Zip protection", from_to(&kind(was), &kind(now)));
+    }
+    let password = |p: &Protection| match p {
+        Protection::Password(secret) => secret.expose().to_owned(),
+        _ => String::new(),
+    };
+    if let Some(what) = secret_change(&password(was), &password(now)) {
+        add("Zip password", what.into());
+    }
+    let certificate = |p: &Protection| match p {
+        Protection::Certificate(pem) => pem.clone(),
+        _ => String::new(),
+    };
+    if let Some(what) = secret_change(&certificate(was), &certificate(now)) {
+        add("Zip certificate", what.into());
+    }
+
+    match (&before.triage, &after.triage) {
+        (Some(_), None) => add("KAPE triage", "removed".into()),
+        (None, Some(_)) => add("KAPE triage", "added".into()),
+        _ => {}
+    }
+    if let Some(new) = &after.triage {
+        let was = before.triage.as_ref();
+        if was.map(|t| &t.drives) != Some(&new.drives) {
+            let old = was.map_or_else(String::new, |t| t.drives.join(", "));
+            let old = folder(&old, "no drives");
+            add(
+                "Drives",
+                from_to(&old, &folder(&new.drives.join(", "), "no drives")),
+            );
+        }
+        let old = was.map_or(&[][..], |t| &t.targets);
+        if let Some(detail) = list_change(old, &new.targets) {
+            add("KAPE targets", detail);
+        }
+        let policy = |p: &FilePolicy| match p {
+            FilePolicy::AllFiles => "All files",
+            FilePolicy::ExcludeSigned => "Skip signed executables",
+            FilePolicy::HashOnly => "Hashes only",
+        };
+        match was {
+            Some(t) if t.policy != new.policy => {
+                add(
+                    "File policy",
+                    from_to(policy(&t.policy), policy(&new.policy)),
+                );
+            }
+            None => add("File policy", policy(&new.policy).into()),
+            _ => {}
+        }
+        match was {
+            Some(t) if t.slow_searches != new.slow_searches => add(
+                "Slow searches",
+                from_to(on_off(t.slow_searches), on_off(new.slow_searches)),
+            ),
+            None => add("Slow searches", on_off(new.slow_searches).into()),
+            _ => {}
+        }
+    }
+
+    if let Some(detail) = list_change(&before.extra_paths, &after.extra_paths) {
+        add("Extra paths", detail);
+    }
+    // Triage has its own line above.
+    let others = |s: &Settings| {
+        let mut names = s.artifacts.clone();
+        names.retain(|a| a != TRIAGE);
+        names
+    };
+    if let Some(detail) = list_change(&others(before), &others(after)) {
+        add("Artifacts", detail);
+    }
+
+    let artifacts: BTreeSet<&String> = before.args.keys().chain(after.args.keys()).collect();
+    let empty = BTreeMap::new();
+    for artifact in artifacts {
+        let was = before.args.get(artifact).unwrap_or(&empty);
+        let now = after.args.get(artifact).unwrap_or(&empty);
+        let names: BTreeSet<&String> = was.keys().chain(now.keys()).collect();
+        for name in names {
+            let (old, new) = (was.get(name), now.get(name));
+            if old == new {
+                continue;
+            }
+            let detail = if is_secret(artifact, name) {
+                let value = |v: Option<&String>| v.map_or("", String::as_str).to_owned();
+                match secret_change(&value(old), &value(new)) {
+                    Some(what) => what.into(),
+                    None => continue,
+                }
+            } else {
+                match (old, new) {
+                    (Some(old), Some(new)) => from_to(old, new),
+                    (None, Some(new)) => format!("set to {new}"),
+                    _ => "removed".into(),
+                }
+            };
+            add(&format!("{artifact}: {name}"), detail);
+        }
+    }
+
+    let (was, now) = (&before.limits, &after.limits);
+    for (label, old, new) in [
+        (
+            "Output file name",
+            &was.filename_template,
+            &now.filename_template,
+        ),
+        ("Output format", &was.format, &now.format),
+    ] {
+        if old != new {
+            add(label, from_to(old, new));
+        }
+    }
+    for (label, old, new) in [
+        ("Compression level", was.level, now.level),
+        ("Concurrency", was.concurrency, now.concurrency),
+        ("CPU limit", was.cpu_limit, now.cpu_limit),
+        (
+            "Progress timeout",
+            was.progress_timeout,
+            now.progress_timeout,
+        ),
+        ("Overall timeout", was.timeout, now.timeout),
+    ] {
+        if old != new {
+            add(label, from_to(&old.to_string(), &new.to_string()));
+        }
+    }
+    for (label, old, new) in [
+        ("Delete on exit", was.delete_on_exit, now.delete_on_exit),
+        (
+            "Require administrator",
+            was.require_admin,
+            now.require_admin,
+        ),
+        ("Verbose", was.verbose, now.verbose),
+        ("Prompt before exit", was.prompt, now.prompt),
+    ] {
+        if old != new {
+            add(label, from_to(on_off(old), on_off(new)));
+        }
+    }
+    out
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// What happened to a secret, where empty means there is none.
+fn secret_change(before: &str, after: &str) -> Option<&'static str> {
+    match (before.is_empty(), after.is_empty()) {
+        _ if before == after => None,
+        (true, _) => Some("set"),
+        (_, true) => Some("removed"),
+        _ => Some("changed"),
+    }
+}
+
+/// Whether an argument's value must be kept out of summaries. The arguments of an artifact the
+/// catalog does not know are all treated so, since their types cannot be seen from here.
+fn is_secret(artifact: &str, name: &str) -> bool {
+    const NAMES: [&str; 9] = [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "credential",
+        "apikey",
+        "api_key",
+        "accesskey",
+        "privatekey",
+    ];
+    let lower = name.to_ascii_lowercase();
+    if NAMES.iter().any(|n| lower.contains(n)) {
+        return true;
+    }
+    Catalog::builtin().resolve(artifact).is_none_or(|def| {
+        def.params
+            .iter()
+            .any(|p| p.name == name && p.kind == "redacted")
+    })
+}
+
+fn list_change(before: &[String], after: &[String]) -> Option<String> {
+    let missing_from = |these: &[String], those: &[String]| {
+        those
+            .iter()
+            .filter(|item| !these.contains(item))
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let parts: Vec<String> = [
+        ("added", missing_from(before, after)),
+        ("removed", missing_from(after, before)),
+    ]
+    .into_iter()
+    .filter(|(_, items)| !items.is_empty())
+    .map(|(verb, items)| format!("{verb} {items}"))
+    .collect();
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Secret;
+    use super::super::fixtures::{arg, settings};
+    use super::*;
+
+    fn details(before: &Settings, after: &Settings) -> Vec<(String, String)> {
+        changes(before, after)
+            .into_iter()
+            .map(|c| (c.label, c.detail))
+            .collect()
+    }
+
+    #[test]
+    fn secrets_never_shown() {
+        let before = settings(|_| {});
+        let after = settings(|s| {
+            s.protection = Protection::Password("hunter2".into());
+            arg(s, "Windows.Search.SMBFileFinder", "Username", "hunter2");
+            arg(s, "Windows.Search.SMBFileFinder", "Password", "hunter2");
+            arg(s, "Windows.System.Pslist", "ApiKey", "hunter2");
+            arg(s, "Windows.System.Pslist", "my_SECRET_value", "hunter2");
+            arg(s, "Custom.Theirs", "Anything", "hunter2");
+        });
+        assert_eq!(Secret::from("hunter2").expose(), "hunter2");
+        let mut shown = format!("{after:?} {:?}", after.validate());
+        for (from, to) in [(&before, &after), (&after, &before), (&after, &after)] {
+            for change in changes(from, to) {
+                shown += &format!("{} {}\n", change.label, change.detail);
+            }
+        }
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("Username"));
+        assert_eq!(format!("{:?}", Secret::from("hunter2")), "***");
+    }
+
+    #[test]
+    fn secret_changes_say_only_what_happened() {
+        let with = |value: &str| {
+            settings(|s| {
+                s.protection = Protection::Password(value.into());
+                arg(s, "Windows.System.Pslist", "token", value);
+            })
+        };
+        let none = settings(|_| {});
+        let entry = |label: &str, detail: &str| (label.to_owned(), detail.to_owned());
+        let token = "Windows.System.Pslist: token";
+        let set = details(&none, &with("a"));
+        assert!(set.contains(&entry("Zip password", "set")), "{set:?}");
+        assert!(set.contains(&entry(token, "set")), "{set:?}");
+        assert_eq!(
+            details(&with("a"), &with("b")),
+            [entry("Zip password", "changed"), entry(token, "changed")]
+        );
+        let removed = details(&with("a"), &none);
+        assert!(removed.contains(&entry("Zip password", "removed")));
+        assert!(removed.contains(&entry(token, "removed")));
+    }
+
+    #[test]
+    fn changes_describe_each_edit() {
+        let before = settings(|_| {});
+        assert!(changes(&before, &before).is_empty());
+        let after = settings(|s| {
+            s.output_folder = r"D:\Out".into();
+            s.temp_folder = r"E:\T".into();
+            let triage = s.triage.as_mut().unwrap();
+            triage.drives = vec!["E:".into()];
+            triage.targets = ["KapeTriage", "WSL", "IISLogFiles"]
+                .map(String::from)
+                .into();
+            triage.policy = FilePolicy::HashOnly;
+            triage.slow_searches = false;
+            s.extra_paths = vec![r"D:\a.txt".into()];
+            s.artifacts.retain(|a| a != "Windows.System.Pslist");
+            arg(s, "Windows.System.DLLs", "DllRegex", "x");
+            s.limits.level = 5;
+            s.limits.prompt = true;
+        });
+        let found = details(&before, &after);
+        for (label, detail) in [
+            ("Output folder", r"working folder to D:\Out"),
+            ("Temp folder", r"system temp folder to E:\T"),
+            ("Drives", "C:, D: to E:"),
+            ("KAPE targets", "added IISLogFiles; removed RemoteAdmin"),
+            ("File policy", "All files to Hashes only"),
+            ("Slow searches", "on to off"),
+            ("Extra paths", r"added D:\a.txt"),
+            ("Artifacts", "removed Windows.System.Pslist"),
+            ("Windows.System.DLLs: DllRegex", "set to x"),
+            ("Compression level", "0 to 5"),
+            ("Prompt before exit", "off to on"),
+        ] {
+            assert!(
+                found.contains(&(label.into(), detail.into())),
+                "{label}: {found:?}"
+            );
+        }
+        assert_eq!(found.len(), 11, "{found:?}");
+
+        let without = settings(|s| {
+            s.triage = None;
+            s.artifacts.retain(|a| a != TRIAGE);
+        });
+        assert_eq!(
+            details(&before, &without),
+            [("KAPE triage".to_owned(), "removed".to_owned())]
+        );
+        assert!(details(&without, &before).contains(&("KAPE triage".into(), "added".into())));
+    }
+}

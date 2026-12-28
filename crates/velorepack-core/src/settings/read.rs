@@ -1,0 +1,208 @@
+//! Reading the settings out of a collector.
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use super::{
+    FilePolicy, HELD, Limits, Protection, SCHEME, SCHEME_ARGS, Settings, Triage, string_list,
+};
+use crate::catalog::{Catalog, EXTRA_PATHS_NAME as EXTRA, TRIAGE};
+use crate::config::{CollectorConfig, decoded};
+
+impl Settings {
+    pub fn read(c: &CollectorConfig, cat: &Catalog) -> Settings {
+        let argv = c.argv();
+        let (temp_folder, flags) = split_argv(&argv);
+        let has = |flag: &str| flags.contains(&flag);
+        let number = |name| c.param_text(name).trim().parse().unwrap_or(0);
+        let mut artifacts = c.artifacts();
+        let all_args = c.artifact_args();
+
+        let extra_paths = if artifacts.iter().any(|a| a == EXTRA) {
+            string_list(&text(all_args.get(EXTRA).and_then(|a| a.get("Paths"))))
+        } else {
+            Vec::new()
+        };
+        artifacts.retain(|a| a != EXTRA);
+        let triage = artifacts
+            .iter()
+            .any(|a| a == TRIAGE)
+            .then(|| read_triage(c, cat, all_args.get(TRIAGE)));
+
+        let mut args = BTreeMap::new();
+        for (artifact, values) in &all_args {
+            if artifact == EXTRA {
+                continue;
+            }
+            let held = |name: &str| triage.is_some() && artifact == TRIAGE && HELD.contains(&name);
+            let Some(all) = values.as_object() else {
+                continue;
+            };
+            let kept: BTreeMap<String, String> = all
+                .iter()
+                .filter(|(name, _)| !held(name))
+                .map(|(name, value)| (name.clone(), text(Some(value))))
+                .collect();
+            // An entry that only held what `triage` now does is not listed.
+            if !kept.is_empty() || all.is_empty() {
+                args.insert(artifact.clone(), kept);
+            }
+        }
+
+        Settings {
+            output_folder: c.param_text("OutputPrefix"),
+            temp_folder,
+            protection: read_protection(c),
+            triage,
+            extra_paths,
+            artifacts,
+            args,
+            limits: Limits {
+                filename_template: c.param_text("FilenameTemplate"),
+                format: c.param_text("Format"),
+                level: number("Level"),
+                concurrency: number("Concurrency"),
+                cpu_limit: number("CpuLimit"),
+                progress_timeout: number("ProgressTimeout"),
+                timeout: number("Timeout"),
+                delete_on_exit: truthy(&c.param_text("DeleteOnExit")),
+                require_admin: has("--require_admin"),
+                verbose: has("-v") || has("--verbose"),
+                prompt: has("--prompt"),
+            },
+        }
+    }
+}
+
+/// The temp folder in `argv`, and the other arguments. The last `--tempdir` wins.
+fn split_argv(argv: &[String]) -> (String, Vec<&str>) {
+    let mut temp = String::new();
+    let mut others = Vec::new();
+    let mut args = argv.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--tempdir" {
+            temp = args.next().cloned().unwrap_or_default();
+        } else if let Some(path) = arg.strip_prefix("--tempdir=") {
+            temp = path.into();
+        } else {
+            others.push(arg.as_str());
+        }
+    }
+    (temp, others)
+}
+
+fn read_protection(c: &CollectorConfig) -> Protection {
+    let scheme = c.param_text(SCHEME);
+    let args = c.param(SCHEME_ARGS).map(decoded).unwrap_or_default();
+    let arg = |name| text(args.get(name));
+    match scheme.to_ascii_lowercase().as_str() {
+        "" | "none" => Protection::None,
+        "password" => Protection::Password(arg("password").into()),
+        "x509" => Protection::Certificate(arg("public_key")),
+        _ => Protection::Unsupported(scheme),
+    }
+}
+
+/// Arguments that are absent take the default of the embedded definition, or the shipped one.
+fn read_triage(c: &CollectorConfig, cat: &Catalog, args: Option<&Value>) -> Triage {
+    let value = |name: &str| {
+        if let Some(value) = args.and_then(|a| a.get(name)) {
+            return text(Some(value));
+        }
+        let definition = c.definition(TRIAGE).unwrap_or(cat.triage());
+        let parameters = definition.get("parameters").and_then(Value::as_array);
+        let parameter = parameters
+            .into_iter()
+            .flatten()
+            .find(|p| p.get("name").and_then(Value::as_str) == Some(name));
+        text(parameter.and_then(|p| p.get("default")))
+    };
+    // VQL matches the policy as a case-blind pattern, and treats an empty one as the default.
+    let policy = value("CollectionPolicy").to_ascii_lowercase();
+    Triage {
+        targets: string_list(&value("Targets")),
+        drives: string_list(&value("Devices")),
+        policy: if policy.contains("hashonly") {
+            FilePolicy::HashOnly
+        } else if policy.is_empty() || policy.contains("excludesigned") {
+            FilePolicy::ExcludeSigned
+        } else {
+            FilePolicy::AllFiles
+        },
+        slow_searches: !truthy(&value("DropVerySlowRules")),
+    }
+}
+
+/// Velociraptor's spellings of a true `bool` parameter.
+fn truthy(value: &str) -> bool {
+    ["y", "yes", "true", "ok"]
+        .iter()
+        .any(|t| value.eq_ignore_ascii_case(t))
+}
+
+fn text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::Secret;
+    use super::super::fixtures::{read, upgraded};
+    use super::*;
+
+    #[test]
+    fn fixture_reads() {
+        let s = read(&upgraded());
+        assert_eq!(s.protection, Protection::None);
+        assert_eq!(
+            s.triage,
+            Some(Triage {
+                targets: ["KapeTriage", "RemoteAdmin", "WSL"]
+                    .map(String::from)
+                    .into(),
+                drives: ["C:", "D:"].map(String::from).into(),
+                policy: FilePolicy::AllFiles,
+                slow_searches: true,
+            })
+        );
+        assert_eq!(s.artifacts.len(), 17);
+        assert!(!s.args.contains_key(TRIAGE));
+        assert_eq!(s.limits.format, "csv");
+        assert_eq!(s.limits.filename_template, "Collection-%FQDN%-%TIMESTAMP%");
+        assert!(s.limits.verbose && s.limits.require_admin && !s.limits.prompt);
+        assert!(!s.limits.delete_on_exit);
+        assert!(s.validate().is_empty(), "{:?}", s.validate());
+    }
+
+    #[test]
+    fn schemes_are_read_without_regard_to_case() {
+        for (scheme, expected) in [
+            ("", Protection::None),
+            ("NONE", Protection::None),
+            ("password", Protection::Password(Secret::default())),
+            ("x509", Protection::Certificate(String::new())),
+            ("PGP", Protection::Unsupported("PGP".into())),
+        ] {
+            let mut c = upgraded();
+            c.set_param("encryption_scheme", json!(scheme));
+            assert_eq!(read(&c).protection, expected, "{scheme}");
+        }
+    }
+
+    #[test]
+    fn absent_triage_arguments_read_as_the_definitions_defaults() {
+        let mut c = upgraded();
+        c.set_artifact_args(&serde_json::Map::new());
+        let triage = read(&c).triage.unwrap();
+        assert_eq!(triage.drives, ["C:"]);
+        assert_eq!(triage.policy, FilePolicy::ExcludeSigned);
+        assert!(!triage.slow_searches && triage.targets.is_empty());
+    }
+}
