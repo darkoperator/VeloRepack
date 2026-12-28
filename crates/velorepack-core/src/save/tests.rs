@@ -14,10 +14,10 @@ use super::guard::check_destination;
 use super::*;
 use crate::base::hex;
 use crate::catalog::TRIAGE;
-use crate::container::tests::{fake_base, fake_collector, noise};
+use crate::container::tests::{fake_base, noise};
 use crate::container::{compress, find_slot, read_block};
 use crate::settings::Protection;
-use crate::test_support::sample;
+use crate::test_support::{fake_collector, sample};
 use crate::upgrade::{Severity, open_path};
 
 const AMD64: u16 = 0x8664;

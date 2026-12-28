@@ -6,38 +6,11 @@ pub mod config;
 pub mod container;
 pub mod save;
 pub mod settings;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod upgrade;
 
 use std::path::PathBuf;
-
-#[cfg(test)]
-pub(crate) mod test_support {
-    use serde_json::Value;
-
-    use crate::catalog::Catalog;
-    use crate::config::CollectorConfig;
-
-    /// Upstream's triage definition, which has one line more than the shipped one.
-    pub(crate) fn upstream_triage() -> Value {
-        const FROM: &str = "   FROM AllResults\n";
-        let mut def = Catalog::builtin().triage().clone();
-        let sources = def["sources"].as_array_mut().unwrap();
-        let uploads = sources.iter_mut().find(|s| s["name"] == "Uploads").unwrap();
-        let query = uploads["query"].as_str().unwrap();
-        assert_eq!(query.matches(FROM).count(), 1);
-        assert!(!query.contains("Size > 0"));
-        uploads["query"] = query
-            .replace(FROM, &format!("{FROM}   WHERE Size > 0\n"))
-            .into();
-        def
-    }
-
-    /// The settings of a real 0.74.5 collector.
-    pub(crate) fn sample() -> CollectorConfig {
-        CollectorConfig::parse(include_bytes!("../tests/fixtures/sample_0745.json"))
-            .unwrap_or_else(|e| panic!("fixture does not parse: {e}"))
-    }
-}
 
 /// One variant per way an operation can fail. Messages never include config contents.
 #[derive(Debug, thiserror::Error)]

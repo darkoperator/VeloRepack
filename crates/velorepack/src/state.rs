@@ -1,0 +1,578 @@
+//! What the window shows, and every way it can change.
+//!
+//! The changes are plain methods, so that they can be tested without a window.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use gpui_kit::{AppContext as _, Context, Task};
+use velorepack_core::Error;
+use velorepack_core::catalog::Catalog;
+use velorepack_core::settings::{
+    Protection, Settings, Triage, changes, normalise_drive, normalise_extra_path,
+};
+use velorepack_core::upgrade::{Opened, Severity, open_path};
+
+use crate::view::quick::Form;
+
+/// The drives that always have a checkbox.
+const COMMON_DRIVES: [&str; 3] = ["C:", "D:", "E:"];
+
+#[derive(Default)]
+pub enum Screen {
+    #[default]
+    Welcome,
+    /// Reading a file; the text says what is happening.
+    Loading(String),
+    Editing,
+    #[expect(
+        dead_code,
+        reason = "the screen that gets the base exe is not built yet"
+    )]
+    BaseSetup,
+}
+
+/// An opened collector and its edited settings.
+pub struct Doc {
+    pub path: PathBuf,
+    pub opened: Opened,
+    pub before: Settings,
+    pub now: Settings,
+    /// The ids of the notes the user has ticked.
+    #[expect(dead_code, reason = "read when saving, which is not built yet")]
+    pub acknowledged: BTreeSet<String>,
+}
+
+/// The ways to protect the zip that the user can choose.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ProtectionKind {
+    None,
+    Password,
+    Certificate,
+}
+
+impl ProtectionKind {
+    pub const ALL: [Self; 3] = [Self::None, Self::Password, Self::Certificate];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Password => "Password",
+            Self::Certificate => "Certificate (recommended)",
+        }
+    }
+
+    /// `None` for a scheme that must be changed.
+    pub fn of(protection: &Protection) -> Option<Self> {
+        match protection {
+            Protection::None => Some(Self::None),
+            Protection::Password(_) => Some(Self::Password),
+            Protection::Certificate(_) => Some(Self::Certificate),
+            Protection::Unsupported(_) => None,
+        }
+    }
+}
+
+/// What the quick settings show besides the settings themselves.
+#[derive(Default)]
+pub struct Quick {
+    /// The drives with a checkbox, ticked or not.
+    pub drives: Vec<String>,
+    pub drive_error: Option<&'static str>,
+    pub password_shown: bool,
+    /// The name of the certificate file the user chose.
+    pub certificate_file: Option<String>,
+    pub certificate_error: Option<String>,
+    /// The triage settings that turning IIS logs off removed, for turning them on again.
+    removed_triage: Option<Triage>,
+}
+
+#[derive(Default)]
+pub struct AppState {
+    pub screen: Screen,
+    pub doc: Option<Doc>,
+    pub error: Option<String>,
+    pub quick: Quick,
+    /// The input fields. The view creates them for each opened collector.
+    pub form: Option<Form>,
+    /// Reading a collector. Dropping it discards the result.
+    pub loading: Option<Task<()>>,
+    /// Reading a certificate for the opened collector.
+    pub certificate: Option<Task<()>>,
+}
+
+impl AppState {
+    /// Reads a collector in the background and then shows it.
+    pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.error = None;
+        self.screen = Screen::Loading(format!("Opening {}…", file_name(&path)));
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            let file = path.clone();
+            let elsewhere = cx.background_spawn(async move { needs_download(&file) });
+            if elsewhere.await {
+                let _ = this.update(cx, |app, cx| {
+                    app.screen = Screen::Loading("Downloading from iCloud…".into());
+                    cx.notify();
+                });
+            }
+            let file = path.clone();
+            let opened = cx.background_spawn(async move { open_path(&file, Catalog::builtin()) });
+            let opened = opened.await;
+            let _ = this.update(cx, |app, cx| {
+                app.open_result(path, opened);
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn open_result(&mut self, path: PathBuf, r: Result<Opened, Error>) {
+        match r {
+            Ok(opened) => {
+                let before = Settings::read(&opened.config, Catalog::builtin());
+                self.quick = Quick::default();
+                let used = before.triage.iter().flat_map(|t| &t.drives);
+                for drive in used.map(String::as_str).chain(COMMON_DRIVES) {
+                    self.offer_drive(drive);
+                }
+                self.form = None;
+                self.certificate = None;
+                self.error = None;
+                self.doc = Some(Doc {
+                    path,
+                    opened,
+                    now: before.clone(),
+                    before,
+                    acknowledged: BTreeSet::new(),
+                });
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+        self.leave_loading();
+    }
+
+    pub fn cancel_loading(&mut self) {
+        self.loading = None;
+        self.leave_loading();
+    }
+
+    fn leave_loading(&mut self) {
+        self.screen = match self.doc {
+            Some(_) => Screen::Editing,
+            None => Screen::Welcome,
+        };
+    }
+
+    /// Whether the user changed anything that a save would write.
+    pub fn dirty(&self) -> bool {
+        self.doc
+            .as_ref()
+            .is_some_and(|doc| !changes(&doc.before, &doc.now).is_empty())
+    }
+
+    /// Whether nothing about the collector or its settings prevents saving. Notes that still
+    /// need ticking don't count.
+    pub fn can_save(&self) -> bool {
+        self.doc.as_ref().is_some_and(|doc| {
+            let blocked = |severity| severity == Severity::Block;
+            doc.opened.view_only.is_none()
+                && !doc.opened.notes.iter().any(|note| blocked(note.severity))
+                && !doc.now.validate().iter().any(|problem| problem.blocking)
+        })
+    }
+
+    pub fn view_only(&self) -> bool {
+        let doc = self.doc.as_ref();
+        doc.is_some_and(|doc| doc.opened.view_only.is_some())
+    }
+
+    /// The settings, if they may be changed.
+    fn edit(&mut self) -> Option<&mut Settings> {
+        let doc = self.doc.as_mut()?;
+        doc.opened.view_only.is_none().then_some(&mut doc.now)
+    }
+
+    pub fn set_output_folder(&mut self, path: String) {
+        if let Some(now) = self.edit() {
+            now.output_folder = path;
+        }
+    }
+
+    pub fn set_temp_folder(&mut self, path: String) {
+        if let Some(now) = self.edit() {
+            now.temp_folder = path;
+        }
+    }
+
+    /// Switches to another kind of protection. The one the collector came with is restored, any
+    /// other starts empty.
+    pub fn set_protection(&mut self, kind: ProtectionKind) {
+        let Some(doc) = &self.doc else { return };
+        if ProtectionKind::of(&doc.now.protection) == Some(kind) {
+            return;
+        }
+        let protection = if ProtectionKind::of(&doc.before.protection) == Some(kind) {
+            doc.before.protection.clone()
+        } else {
+            match kind {
+                ProtectionKind::None => Protection::None,
+                ProtectionKind::Password => Protection::Password(Default::default()),
+                ProtectionKind::Certificate => Protection::Certificate(String::new()),
+            }
+        };
+        if let Some(now) = self.edit() {
+            now.protection = protection;
+            self.certificate = None;
+            self.quick.password_shown = false;
+            self.quick.certificate_file = None;
+            self.quick.certificate_error = None;
+        }
+    }
+
+    pub fn set_password(&mut self, password: String) {
+        if let Some(Protection::Password(secret)) = self.edit().map(|now| &mut now.protection) {
+            *secret = password.into();
+        }
+    }
+
+    /// Takes over the content of a certificate file, or why it can't be read.
+    pub fn set_certificate(&mut self, file: String, content: Result<String, String>) {
+        let Some(Protection::Certificate(pem)) = self.edit().map(|now| &mut now.protection) else {
+            return;
+        };
+        match content {
+            Ok(content) => {
+                *pem = content;
+                self.quick.certificate_file = Some(file);
+                self.quick.certificate_error = None;
+            }
+            Err(error) => self.quick.certificate_error = Some(error),
+        }
+    }
+
+    /// Adds a checkbox for the drive, unless it has one.
+    fn offer_drive(&mut self, drive: &str) {
+        let drives = &mut self.quick.drives;
+        if !drives.iter().any(|d| same_drive(d, drive)) {
+            drives.push(drive.into());
+            drives.sort_by_key(|d| drive_name(d));
+        }
+    }
+
+    pub fn set_drive(&mut self, drive: &str, on: bool) {
+        let Some(doc) = &self.doc else { return };
+        let original = doc.before.triage.as_ref().map(|t| t.drives.clone());
+        let original = original.unwrap_or_default();
+        let Some(triage) = self.edit().and_then(|now| now.triage.as_mut()) else {
+            return;
+        };
+        triage.drives.retain(|d| !same_drive(d, drive));
+        if on {
+            // As the collector had it, so that turning a drive off and on is no change.
+            let place = |drive: &str| original.iter().position(|d| same_drive(d, drive));
+            let spelling = place(drive).map_or(drive, |at| &original[at]);
+            triage.drives.push(spelling.into());
+            triage
+                .drives
+                .sort_by_key(|d| (place(d).unwrap_or(usize::MAX), drive_name(d)));
+        }
+    }
+
+    /// Adds and selects the drive the user typed. Returns whether it was one.
+    pub fn add_drive(&mut self, text: &str) -> bool {
+        let Some(drive) = normalise_drive(text.trim()) else {
+            self.quick.drive_error = Some("Enter one drive letter, such as F.");
+            return false;
+        };
+        self.quick.drive_error = None;
+        self.offer_drive(&drive);
+        self.set_drive(&drive, true);
+        true
+    }
+
+    /// Turns IIS log collection on or off. If turning it off removes triage, turning it on again
+    /// brings back the drives and the other triage settings.
+    pub fn set_iis(&mut self, on: bool) {
+        let removed = self.quick.removed_triage.take();
+        let Some(now) = self.edit() else { return };
+        let triage = now.triage.clone();
+        if on && triage.is_none() {
+            now.triage = removed;
+        }
+        now.set_iis(on, Catalog::builtin());
+        if now.triage.is_none() {
+            self.quick.removed_triage = triage;
+        }
+    }
+
+    pub fn add_extra_path(&mut self) {
+        if let Some(now) = self.edit() {
+            now.extra_paths.push(String::new());
+        }
+    }
+
+    pub fn set_extra_path(&mut self, index: usize, path: String) {
+        if let Some(entry) = self.edit().and_then(|now| now.extra_paths.get_mut(index)) {
+            *entry = path;
+        }
+    }
+
+    /// Makes a path that names a folder include what the folder holds.
+    pub fn complete_extra_path(&mut self, index: usize) {
+        if let Some(entry) = self.edit().and_then(|now| now.extra_paths.get_mut(index)) {
+            *entry = normalise_extra_path(entry);
+        }
+    }
+
+    pub fn remove_extra_path(&mut self, index: usize) {
+        if let Some(now) = self.edit()
+            && index < now.extra_paths.len()
+        {
+            now.extra_paths.remove(index);
+            if let Some(form) = &mut self.form {
+                form.remove_extra_path(index);
+            }
+        }
+    }
+}
+
+pub fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+/// `E:` for every spelling of that drive; anything else stays as it is.
+fn drive_name(drive: &str) -> String {
+    normalise_drive(drive).unwrap_or_else(|| drive.into())
+}
+
+pub fn same_drive(a: &str, b: &str) -> bool {
+    drive_name(a) == drive_name(b)
+}
+
+/// Whether reading the file makes Windows fetch it first, as with files kept in iCloud.
+fn needs_download(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    std::fs::metadata(path).is_ok_and(|file| is_online_only(file.file_attributes()))
+}
+
+fn is_online_only(attributes: u32) -> bool {
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+    attributes & (OFFLINE | RECALL_ON_DATA_ACCESS) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use velorepack_core::settings::IisState;
+    use velorepack_core::test_support::{AMD64, fake_collector, sample, with_bundled_tool};
+    use velorepack_core::upgrade::open_bytes;
+
+    use super::*;
+
+    const OLD: (u16, u16, u16) = (0, 74, 5);
+
+    fn opened(exe: &[u8]) -> AppState {
+        let mut app = AppState::default();
+        app.open_result("collector.exe".into(), open_bytes(exe, Catalog::builtin()));
+        app
+    }
+
+    fn app() -> AppState {
+        opened(&fake_collector(AMD64, Some(OLD), &sample().to_bytes()))
+    }
+
+    fn now(app: &AppState) -> &Settings {
+        &app.doc.as_ref().expect("nothing is open").now
+    }
+
+    fn drives(app: &AppState) -> &[String] {
+        now(app).triage.as_ref().map_or(&[], |t| &t.drives)
+    }
+
+    /// The sample's settings with IIS logs as the only triage target.
+    fn only_iis(app: &mut AppState) {
+        let doc = app.doc.as_mut().unwrap();
+        for settings in [&mut doc.before, &mut doc.now] {
+            settings.triage.as_mut().unwrap().targets = vec!["IISLogFiles".into()];
+        }
+    }
+
+    #[test]
+    fn opening_replaces_everything_about_the_last_collector() {
+        let mut app = app();
+        assert!(matches!(app.screen, Screen::Editing));
+        assert!(!app.dirty() && app.can_save());
+        app.set_protection(ProtectionKind::Password);
+        app.set_password("hunter2".into());
+        app.quick.password_shown = true;
+        app.add_drive("x");
+        assert!(app.dirty() && app.can_save());
+
+        app.open_result(
+            "other.exe".into(),
+            open_bytes(
+                &fake_collector(AMD64, Some(OLD), &sample().to_bytes()),
+                Catalog::builtin(),
+            ),
+        );
+        assert!(!app.dirty() && !app.quick.password_shown);
+        assert_eq!(app.quick.drives, COMMON_DRIVES);
+        assert_eq!(now(&app).protection, Protection::None);
+    }
+
+    #[test]
+    fn a_file_that_does_not_open_leaves_the_edits_alone() {
+        let mut app = app();
+        app.set_drive("D:", false);
+        app.screen = Screen::Loading(String::new());
+        app.open_result("bad.exe".into(), Err(Error::NotACollector));
+        assert!(matches!(app.screen, Screen::Editing));
+        assert_eq!(drives(&app), ["C:"]);
+        assert!(app.error.is_some());
+
+        let mut app = AppState::default();
+        app.open_result("bad.exe".into(), Err(Error::NotACollector));
+        assert!(matches!(app.screen, Screen::Welcome));
+        assert!(!app.dirty() && !app.can_save());
+    }
+
+    #[test]
+    fn a_drive_turned_off_and_on_is_no_change() {
+        let mut app = app();
+        app.set_drive("C:", false);
+        assert_eq!(drives(&app), ["D:"]);
+        app.set_drive("C:", true);
+        assert_eq!(drives(&app), ["C:", "D:"]);
+        assert!(!app.dirty());
+    }
+
+    #[test]
+    fn added_drives_are_normalised_once() {
+        let mut app = app();
+        assert!(app.add_drive("f"));
+        assert!(app.add_drive("F:\\"));
+        assert_eq!(app.quick.drives, ["C:", "D:", "E:", "F:"]);
+        assert_eq!(drives(&app), ["C:", "D:", "F:"]);
+        for text in ["", "FG", "F:\\Logs", "1"] {
+            assert!(!app.add_drive(text), "{text}");
+            assert!(app.quick.drive_error.is_some(), "{text}");
+        }
+        assert!(app.add_drive("e:"));
+        assert_eq!(app.quick.drive_error, None);
+        assert_eq!(drives(&app), ["C:", "D:", "E:", "F:"]);
+    }
+
+    #[test]
+    fn oddly_spelled_drives_get_one_checkbox() {
+        let mut config = sample();
+        let mut args = config.artifact_args();
+        args["Windows.KapeFiles.Targets"]["Device"] = "d:,c:".into();
+        config.set_artifact_args(&args);
+        let mut app = opened(&fake_collector(AMD64, Some(OLD), &config.to_bytes()));
+        let doc = app.doc.as_mut().unwrap();
+        for settings in [&mut doc.before, &mut doc.now] {
+            settings.triage.as_mut().unwrap().drives = vec!["d:".into(), "c:".into()];
+        }
+        app.set_drive("C:", false);
+        assert_eq!(drives(&app), ["d:"]);
+        app.set_drive("C:", true);
+        assert_eq!(drives(&app), ["d:", "c:"]);
+    }
+
+    #[test]
+    fn iis_off_and_on_keeps_the_drives() {
+        let mut app = app();
+        only_iis(&mut app);
+        app.set_drive("E:", true);
+        app.set_iis(false);
+        assert!(now(&app).triage.is_none());
+        app.set_iis(true);
+        assert_eq!(now(&app).iis(), IisState::On);
+        assert_eq!(drives(&app), ["C:", "D:", "E:"]);
+        app.set_drive("E:", false);
+        assert!(!app.dirty());
+    }
+
+    #[test]
+    fn choosing_the_original_protection_restores_it() {
+        let mut app = app();
+        let doc = app.doc.as_mut().unwrap();
+        for settings in [&mut doc.before, &mut doc.now] {
+            settings.protection = Protection::Password("hunter2".into());
+        }
+        app.set_protection(ProtectionKind::Certificate);
+        assert!(!app.can_save(), "there is no certificate yet");
+        app.set_protection(ProtectionKind::Password);
+        assert!(!app.dirty());
+        app.set_protection(ProtectionKind::None);
+        assert!(app.dirty() && app.can_save());
+        app.set_password("late".into());
+        assert_eq!(now(&app).protection, Protection::None);
+    }
+
+    #[test]
+    fn a_certificate_is_checked() {
+        const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+        let mut app = app();
+        app.set_protection(ProtectionKind::Certificate);
+        app.set_certificate("a.pem".into(), Err("Access is denied.".into()));
+        assert_eq!(
+            app.quick.certificate_error.as_deref(),
+            Some("Access is denied.")
+        );
+        app.set_certificate("a.pem".into(), Ok(PEM.into()));
+        assert_eq!(app.quick.certificate_error, None);
+        assert_eq!(app.quick.certificate_file.as_deref(), Some("a.pem"));
+        assert!(app.can_save());
+        app.set_certificate("b.pem".into(), Ok("something else".into()));
+        assert!(!app.can_save());
+    }
+
+    #[test]
+    fn extra_paths_are_added_completed_and_removed() {
+        let mut app = app();
+        app.add_extra_path();
+        assert!(!app.can_save(), "an empty path blocks saving");
+        app.set_extra_path(0, "D:\\Shares\\".into());
+        app.complete_extra_path(0);
+        assert_eq!(now(&app).extra_paths, ["D:\\Shares\\**"]);
+        assert!(app.can_save());
+        app.add_extra_path();
+        app.set_extra_path(1, "E:\\b.txt".into());
+        app.remove_extra_path(0);
+        assert_eq!(now(&app).extra_paths, ["E:\\b.txt"]);
+        app.set_extra_path(7, "ignored".into());
+        app.complete_extra_path(7);
+        app.remove_extra_path(7);
+        app.remove_extra_path(0);
+        assert!(!app.dirty());
+    }
+
+    #[test]
+    fn what_cannot_be_saved_cannot_be_saved() {
+        let newer = fake_collector(AMD64, Some((0, 78, 0)), &sample().to_bytes());
+        let mut app = opened(&newer);
+        assert!(app.view_only() && !app.can_save());
+        app.set_output_folder("D:\\Out".into());
+        app.set_temp_folder("D:\\Temp".into());
+        app.set_protection(ProtectionKind::Password);
+        app.set_iis(true);
+        app.add_extra_path();
+        assert!(
+            !app.dirty(),
+            "a collector that can only be viewed was edited"
+        );
+
+        let old = fake_collector(AMD64, Some(OLD), &sample().to_bytes());
+        let app = opened(&with_bundled_tool(old, "WinPmem"));
+        assert!(!app.view_only() && !app.can_save());
+    }
+
+    #[test]
+    fn files_that_must_be_downloaded_are_recognised() {
+        // Archive; archive and offline; archive, sparse, reparse point and recall.
+        for (attributes, online_only) in [(0x20, false), (0x1020, true), (0x40_0620, true)] {
+            assert_eq!(is_online_only(attributes), online_only, "{attributes:x}");
+        }
+    }
+}

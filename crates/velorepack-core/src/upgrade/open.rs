@@ -136,11 +136,8 @@ mod tests {
     use crate::Error;
     use crate::catalog::TRIAGE;
     use crate::container::Arch;
-    use crate::container::tests::{fake_collector, with_bundled_tool};
     use crate::settings::Settings;
-    use crate::test_support::sample;
-
-    const AMD64: u16 = 0x8664;
+    use crate::test_support::{AMD64, fake_collector, sample, with_bundled_tool};
 
     fn collector(machine: u16, version: Option<(u16, u16, u16)>) -> Vec<u8> {
         fake_collector(machine, version, &sample().to_bytes())

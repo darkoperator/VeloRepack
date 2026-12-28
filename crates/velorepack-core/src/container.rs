@@ -284,8 +284,7 @@ fn file_version(info: &[u8]) -> Option<Version> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-
-    const MARKER_LINE: &[u8] = b"###<Begin Embedded Config>\n";
+    use crate::test_support::*;
 
     /// An unpacked base exe in miniature: `filler` bytes of slot in 64-byte lines.
     pub(crate) fn fake_base(filler: usize) -> Vec<u8> {
@@ -307,119 +306,6 @@ pub(crate) mod tests {
                 (x >> 24) as u8
             })
             .collect()
-    }
-
-    fn with_zip(mut exe: Vec<u8>, name: &str, content: &[u8]) -> Vec<u8> {
-        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        zip.start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(content).unwrap();
-        exe.extend(zip.finish().unwrap().into_inner());
-        exe
-    }
-
-    /// File offset of the one section in `fake_pe`; the gap before it holds no headers.
-    const RSRC_AT: usize = 0x400;
-    const RSRC_RVA: u32 = 0x1000;
-
-    fn put(exe: &mut [u8], at: usize, bytes: &[u8]) {
-        exe[at..at + bytes.len()].copy_from_slice(bytes);
-    }
-
-    fn fixed_file_info() -> Vec<u8> {
-        [0xfeef_04bd_u32, 0x0001_0000, 0x0000_004d, 0x0006_0000]
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .chain([0; 36])
-            .collect()
-    }
-
-    /// A `.rsrc` section holding one resource of type `kind`: a VS_VERSIONINFO for 0.77.6.
-    fn resources(kind: u32) -> Vec<u8> {
-        const SUBDIRECTORY: u32 = 0x8000_0000;
-        let mut rsrc = vec![0u8; 88];
-        // Three directory levels (type, name, language) of one entry each.
-        for (at, id, target) in [
-            (0, kind, SUBDIRECTORY | 24),
-            (24, 1, SUBDIRECTORY | 48),
-            (48, 0x409, 72),
-        ] {
-            put(&mut rsrc, at + 14, &1u16.to_le_bytes());
-            put(&mut rsrc, at + 16, &id.to_le_bytes());
-            put(&mut rsrc, at + 20, &target.to_le_bytes());
-        }
-        put(&mut rsrc, 72, &(RSRC_RVA + 88).to_le_bytes());
-        put(&mut rsrc, 76, &92u32.to_le_bytes());
-        // wLength, wValueLength, wType, then the key padded to four bytes.
-        for word in [92u16, 52, 0] {
-            rsrc.extend(word.to_le_bytes());
-        }
-        rsrc.extend(
-            "VS_VERSION_INFO\0"
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes),
-        );
-        rsrc.extend([0, 0]);
-        rsrc.extend(fixed_file_info());
-        rsrc
-    }
-
-    /// A minimal PE32+ (or PE32) image, with `rsrc` as its resource section.
-    fn pe_image(machine: u16, pe32_plus: bool, rsrc: Option<&[u8]>) -> Vec<u8> {
-        // Size of the optional header before its 16 data directories.
-        let (magic, fixed): (u16, usize) = if pe32_plus { (0x20b, 112) } else { (0x10b, 96) };
-        let optional = 0x58;
-        let section = optional + fixed + 128;
-        let mut exe = vec![0u8; RSRC_AT];
-        put(&mut exe, 0, b"MZ");
-        put(&mut exe, 0x3c, &0x40u32.to_le_bytes());
-        put(&mut exe, 0x40, b"PE\0\0");
-        put(&mut exe, 0x44, &machine.to_le_bytes());
-        put(&mut exe, 0x46, &1u16.to_le_bytes());
-        put(&mut exe, 0x54, &((fixed + 128) as u16).to_le_bytes());
-        put(&mut exe, optional, &magic.to_le_bytes());
-        put(&mut exe, optional + fixed - 4, &16u32.to_le_bytes());
-        let size = rsrc.map_or(0, <[u8]>::len) as u32;
-        if rsrc.is_some() {
-            // Data directory 2 is the resource table.
-            put(&mut exe, optional + fixed + 16, &RSRC_RVA.to_le_bytes());
-            put(&mut exe, optional + fixed + 20, &size.to_le_bytes());
-        }
-        put(&mut exe, section, b".rsrc");
-        for (at, value) in [(8, size), (12, RSRC_RVA), (16, size), (20, RSRC_AT as u32)] {
-            put(&mut exe, section + at, &value.to_le_bytes());
-        }
-        exe.extend_from_slice(rsrc.unwrap_or_default());
-        exe
-    }
-
-    /// A collector exe in miniature: a PE image of this version with `plain` as its settings.
-    pub(crate) fn fake_collector(machine: u16, version: Option<Version>, plain: &[u8]) -> Vec<u8> {
-        let mut exe = match version {
-            Some((major, minor, patch)) => {
-                let mut exe = fake_pe(machine);
-                let at = memmem::find(&exe, &0xfeef_04bd_u32.to_le_bytes()).unwrap();
-                for (offset, word) in [(8, minor), (10, major), (12, 0), (14, patch)] {
-                    put(&mut exe, at + offset, &word.to_le_bytes());
-                }
-                exe
-            }
-            None => pe_image(machine, true, None),
-        };
-        exe.extend_from_slice(MARKER_LINE);
-        exe.extend(compress(plain));
-        exe.extend([b'#'; 64]);
-        exe
-    }
-
-    /// Adds an inventory that lists one bundled tool.
-    pub(crate) fn with_bundled_tool(exe: Vec<u8>, tool: &str) -> Vec<u8> {
-        let csv = format!("ToolName,Filename\n{tool},uploads/{tool}\n");
-        with_zip(exe, "uploads/inventory.csv", csv.as_bytes())
-    }
-
-    fn fake_pe(machine: u16) -> Vec<u8> {
-        pe_image(machine, true, Some(&resources(16)))
     }
 
     #[test]

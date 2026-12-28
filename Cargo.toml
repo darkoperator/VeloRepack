@@ -1,3 +1,3 @@
 [workspace]
 resolver = "3"
-members = ["crates/velorepack-core", "xtask"]
+members = ["crates/velorepack", "crates/velorepack-core", "xtask"]

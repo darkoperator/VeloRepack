@@ -1,0 +1,14 @@
+[package]
+name = "velorepack"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+velorepack-core = { path = "../velorepack-core" }
+
+[dev-dependencies]
+gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "component", "assets", "test-support"] }
+tempfile = "3.27.0"
+velorepack-core = { path = "../velorepack-core", features = ["test-support"] }

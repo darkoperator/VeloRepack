@@ -1,0 +1,5 @@
+# gpui 0.3.0 uses standard library functions that are not stable in Rust 1.99.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
