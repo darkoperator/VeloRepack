@@ -39,8 +39,8 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// How the output zip is protected.
-#[derive(Clone, PartialEq, Debug)]
+/// How the output zip is protected. `Debug` never prints a password or certificate text.
+#[derive(Clone, PartialEq)]
 pub enum Protection {
     None,
     Password(Secret),
@@ -48,6 +48,17 @@ pub enum Protection {
     Certificate(String),
     /// A scheme this app cannot set up, as the collector spells it.
     Unsupported(String),
+}
+
+impl fmt::Debug for Protection {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Protection::None => f.write_str("None"),
+            Protection::Password(_) => f.write_str("Password"),
+            Protection::Certificate(_) => f.write_str("Certificate"),
+            Protection::Unsupported(scheme) => f.debug_tuple("Unsupported").field(scheme).finish(),
+        }
+    }
 }
 
 /// Which of the matched files are uploaded.
@@ -445,12 +456,19 @@ impl Settings {
             Protection::Password(password) if password.expose().is_empty() => {
                 add(Field::Protection, true, "Enter a password for the zip.");
             }
-            Protection::Certificate(pem) if !pem.contains("-----BEGIN CERTIFICATE-----") => {
+            Protection::Certificate(pem) if has_private_key(pem) => add(
+                Field::Protection,
+                true,
+                "This file also contains a private key. Choose a file that holds only the \
+                 certificate.",
+            ),
+            Protection::Certificate(pem) if certificate_blocks(pem).is_empty() => {
                 add(
                     Field::Protection,
                     true,
                     "Choose a certificate file in PEM format. It starts with \
-                     \"-----BEGIN CERTIFICATE-----\".",
+                     \"-----BEGIN CERTIFICATE-----\" and ends with \
+                     \"-----END CERTIFICATE-----\".",
                 );
             }
             Protection::Unsupported(scheme) => add(
@@ -536,7 +554,8 @@ impl Settings {
         problems
     }
 
-    /// Turns IIS log collection on or off, adding triage if turning it on needs it.
+    /// Turns IIS log collection on or off, adding triage if turning it on needs it and removing
+    /// it if turning it off leaves it with no targets.
     pub fn set_iis(&mut self, on: bool, _cat: &Catalog) {
         if on {
             if !self.artifacts.iter().any(|a| a == TRIAGE) {
@@ -557,12 +576,17 @@ impl Settings {
             return;
         };
         triage.targets.retain(|t| t != IIS);
+        let no_targets = triage.targets.is_empty();
         let mut high = self.high_level_targets();
         if high.iter().any(|t| t == IIS) {
             high.retain(|t| t != IIS);
             if let Some(args) = self.args.get_mut(TRIAGE) {
                 args.insert(HIGH_LEVEL.into(), list_text(&high));
             }
+        }
+        if no_targets && high.is_empty() {
+            self.triage = None;
+            self.artifacts.retain(|a| a != TRIAGE);
         }
     }
 
@@ -890,9 +914,15 @@ fn read_protection(c: &CollectorConfig) -> Protection {
 }
 
 fn write_protection(protection: &Protection, c: &mut CollectorConfig) {
+    let filtered;
     let (scheme, public_key, password) = match protection {
         Protection::None => ("None", "", ""),
         Protection::Password(secret) => ("Password", "", secret.expose()),
+        // The collector is handed out, so a key chosen with the certificate must not go in it.
+        Protection::Certificate(pem) if has_private_key(pem) => {
+            filtered = certificate_blocks(pem);
+            ("X509", filtered.as_str(), "")
+        }
         Protection::Certificate(pem) => ("X509", pem.as_str(), ""),
         // Only the name is known, so its arguments are left alone.
         Protection::Unsupported(scheme) => return c.set_param(SCHEME, json!(scheme)),
@@ -905,6 +935,23 @@ fn write_protection(protection: &Protection, c: &mut CollectorConfig) {
     args.insert("password".into(), password.into());
     c.set_param(SCHEME, json!(scheme));
     c.set_param(SCHEME_ARGS, Value::Object(args).to_string().into());
+}
+
+/// Any kind of PEM private key: plain, RSA, EC or encrypted.
+fn has_private_key(pem: &str) -> bool {
+    pem.contains("PRIVATE KEY")
+}
+
+/// The complete `CERTIFICATE` blocks in `pem` that hold no private key, and nothing else.
+fn certificate_blocks(pem: &str) -> String {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    pem.split_inclusive(END)
+        .filter(|part| part.ends_with(END))
+        .filter_map(|part| part.rfind(BEGIN).map(|at| &part[at..]))
+        .filter(|block| !has_private_key(block))
+        .map(|block| format!("{block}\n"))
+        .collect()
 }
 
 /// Arguments that are absent take the default of the embedded definition, or the shipped one.
@@ -1766,6 +1813,119 @@ mod tests {
         assert_eq!(c.param_text("Format"), "xml");
     }
 
+    fn private_key(kind: &str) -> String {
+        format!("-----BEGIN {kind}-----\nKEYBODY\n-----END {kind}-----\n")
+    }
+
+    const KEY_KINDS: [&str; 4] = [
+        "PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+    ];
+
+    #[test]
+    fn a_private_key_beside_the_certificate_blocks() {
+        for kind in KEY_KINDS {
+            let key = private_key(kind);
+            for pem in [format!("{PEM}{key}"), format!("{key}{PEM}"), key.clone()] {
+                let found = problems(Field::Protection, |s| {
+                    s.protection = Protection::Certificate(pem);
+                });
+                assert_eq!(
+                    found,
+                    [(
+                        true,
+                        "This file also contains a private key. Choose a file that holds only \
+                         the certificate."
+                            .to_owned()
+                    )],
+                    "{kind}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unfinished_certificate_blocks() {
+        for pem in [
+            "-----BEGIN CERTIFICATE-----\nMIIB\n",
+            "-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\n",
+        ] {
+            assert!(blocks(Field::Protection, |s| {
+                s.protection = Protection::Certificate(pem.into());
+            }));
+        }
+    }
+
+    #[test]
+    fn a_private_key_is_never_written() {
+        for kind in KEY_KINDS {
+            let key = private_key(kind);
+            // Beside the certificate, and inside what looks like one.
+            let nested = format!("-----BEGIN CERTIFICATE-----\n{key}-----END CERTIFICATE-----\n");
+            for (pem, expected) in [
+                (format!("{key}{PEM}{key}"), PEM),
+                (format!("{PEM}{key}"), PEM),
+                (nested, ""),
+                (key.clone(), ""),
+            ] {
+                let c = edit(|s| s.protection = Protection::Certificate(pem));
+                assert_eq!(encryption_args(&c)["public_key"], expected, "{kind}");
+                let written = String::from_utf8(c.to_bytes()).unwrap();
+                assert!(!written.contains("KEYBODY") && !written.contains("PRIVATE KEY"));
+            }
+        }
+    }
+
+    #[test]
+    fn protection_debug_shows_no_contents() {
+        let certificate = Protection::Certificate("CERTBODY".into());
+        assert_eq!(format!("{certificate:?}"), "Certificate");
+        let password = Protection::Password("hunter2".into());
+        assert_eq!(format!("{password:?}"), "Password");
+        assert_eq!(format!("{:?}", Protection::None), "None");
+        let other = Protection::Unsupported("PGP".into());
+        assert_eq!(format!("{other:?}"), r#"Unsupported("PGP")"#);
+    }
+
+    #[test]
+    fn iis_on_then_off_without_triage_changes_nothing() {
+        let original = settings(|s| {
+            s.triage = None;
+            s.artifacts.retain(|a| a != TRIAGE);
+        });
+        let mut s = original.clone();
+        s.set_iis(true, cat());
+        s.set_iis(false, cat());
+        assert_eq!(s, original);
+    }
+
+    #[test]
+    fn iis_off_keeps_triage_with_other_targets() {
+        let original = settings(|s| s.triage.as_mut().unwrap().policy = FilePolicy::HashOnly);
+        let mut s = original.clone();
+        s.set_iis(true, cat());
+        s.set_iis(false, cat());
+        assert_eq!(s, original);
+
+        // Only a high-level target is left.
+        let mut s = settings(|s| {
+            s.triage.as_mut().unwrap().targets = vec!["IISLogFiles".into()];
+            arg(s, TRIAGE, "HighLevelTargets", r#"["_SANS_Triage"]"#);
+        });
+        s.set_iis(false, cat());
+        assert!(s.triage.is_some_and(|t| t.targets.is_empty()));
+    }
+
+    #[test]
+    fn iis_off_removes_triage_that_collects_nothing_else() {
+        let mut s = settings(|s| s.triage.as_mut().unwrap().targets = vec!["IISLogFiles".into()]);
+        s.set_iis(false, cat());
+        assert!(s.triage.is_none());
+        assert!(!s.artifacts.iter().any(|a| a == TRIAGE));
+    }
+
     #[test]
     fn secrets_never_shown() {
         let before = settings(|_| {});
@@ -1785,7 +1945,8 @@ mod tests {
             }
         }
         assert!(!shown.contains("hunter2"), "{shown}");
-        assert!(shown.contains("Username") && shown.contains("***"));
+        assert!(shown.contains("Username"));
+        assert_eq!(format!("{:?}", Secret::from("hunter2")), "***");
     }
 
     #[test]
