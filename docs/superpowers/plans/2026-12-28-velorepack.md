@@ -20,7 +20,7 @@
 - UI: `gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "component", "assets"] }`, with `test-support` only in dev-dependencies. Commit `Cargo.lock`.
 - Never enable `gpui-fast`, `driver` or `driver-in-release`. The normal (non-dev) dependency tree must not contain `gpui-fast`.
 - `velorepack-core` must not depend on GPUI or gpui-kit.
-- No `.exe`, `.gz` or `.msi` in git. Tests needing real files use `VELOREPACK_BASE_EXE` and `VELOREPACK_SAMPLE`, are marked `#[ignore = "needs ..."]`, and run with `--ignored`.
+- No `.exe`, `.gz` or `.msi` in git. Tests needing real files use `VELOREPACK_BASE_EXE`, `VELOREPACK_SAMPLE` and `VELOREPACK_BASE_GZ` (the official `.gz` download), are marked `#[ignore = "needs ..."]`, and run with `--ignored`.
 - No new dependency on the user's paths, name or email in code, fixtures or network requests.
 
 ## Review Focus
@@ -351,7 +351,7 @@ Follow the spec's "Saving" steps in order. Compare canonical paths, ignoring cas
 #[test] fn suggested_names() { assert_eq!(suggested_name(Path::new("Collector-TSIR.exe"), (2026,12,28,9,5)), "Collector-TSIR-20261228-0905.exe"); }
 ```
 
-- [ ] **Step 2: Add ignored real tests:** `sample_all_five_changes` opens `VELOREPACK_SAMPLE`, sets temp `E:\Temp`, password `p"w, ü `, drives C, D and E, `IISLogFiles`, and extra paths `D:\Shares\Finance\**` and `E:\Logs, old\"x"\*.log`, then saves and asserts the official exe reads back identical values. `sample_unmodified_fits` asserts usage under 75%.
+- [ ] **Step 2: Add ignored real tests:** `sample_all_five_changes` opens `VELOREPACK_SAMPLE`, sets temp `E:\Temp`, password `p"w, ü `, drives C, D and E, `IISLogFiles`, and extra paths `D:\Shares\Finance\**` and `E:\Logs, old\'x'\*.log`, then saves and asserts the official exe reads back identical values. `sample_unmodified_fits` asserts usage under 75%.
 - [ ] **Step 3:** Run, expect failure. **Step 4:** Implement; run both the normal and `--ignored` tests; expect pass.
 - [ ] **Step 5:** Commit: `feat(core): verified save`.
 
