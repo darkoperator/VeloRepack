@@ -6,6 +6,7 @@
 mod apply;
 mod changes;
 mod iis;
+mod params;
 mod read;
 mod validate;
 
@@ -13,7 +14,8 @@ mod validate;
 mod fixtures;
 
 pub use changes::{Change, changes};
-pub(crate) use read::truthy;
+pub use params::{Control, Listed, choices_in, definition, has_own_control, listed, param_fault};
+pub use read::truthy;
 pub use validate::{Field, Problem, normalise_drive, normalise_extra_path};
 
 use std::collections::BTreeMap;
@@ -127,7 +129,7 @@ pub struct Settings {
 
 impl Settings {
     /// Whether the artifact of exactly this name is collected.
-    fn collects(&self, name: &str) -> bool {
+    pub fn collects(&self, name: &str) -> bool {
         match name {
             TRIAGE => self.triage.is_some(),
             EXTRA_PATHS_NAME => !self.extra_paths.is_empty(),

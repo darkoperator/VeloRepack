@@ -8,9 +8,11 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 use serde_json::Value;
 
-pub(crate) const TRIAGE: &str = "Windows.Triage.Targets";
+use crate::config::{list, name_of, text};
+
+pub const TRIAGE: &str = "Windows.Triage.Targets";
 /// The name of `extra_paths_definition`.
-pub(crate) const EXTRA_PATHS_NAME: &str = "Custom.VeloRepack.ExtraPaths";
+pub const EXTRA_PATHS_NAME: &str = "Custom.VeloRepack.ExtraPaths";
 
 /// One parameter of an artifact. `kind` is Velociraptor's type name; empty means plain text.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -34,6 +36,33 @@ pub struct ArtifactDef {
     #[serde(alias = "parameters")]
     pub params: Vec<ParamDef>,
     pub tools: Vec<String>,
+}
+
+impl ArtifactDef {
+    /// Reads the definition embedded in a collector, passing over whatever is not as expected.
+    pub fn from_definition(def: &Value) -> Self {
+        let field = |value: &Value, name: &str| text(value.get(name));
+        let params = list(def, "parameters")
+            .iter()
+            .filter(|p| name_of(p).is_some())
+            .map(|p| ParamDef {
+                name: field(p, "name"),
+                kind: field(p, "type"),
+                default: field(p, "default"),
+                description: field(p, "description"),
+                choices: list(p, "choices").iter().map(|c| text(Some(c))).collect(),
+            });
+        Self {
+            name: field(def, "name"),
+            aliases: list(def, "aliases").iter().map(|a| text(Some(a))).collect(),
+            description: field(def, "description"),
+            params: params.collect(),
+            tools: list(def, "tools")
+                .iter()
+                .map(|tool| name_of(tool).unwrap_or("unnamed tool").into())
+                .collect(),
+        }
+    }
 }
 
 /// Where a collector puts its results.

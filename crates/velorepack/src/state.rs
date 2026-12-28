@@ -2,6 +2,8 @@
 //!
 //! The changes are plain methods, so that they can be tested without a window.
 
+pub mod detail;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +16,7 @@ use velorepack_core::settings::{
 use velorepack_core::upgrade::{Opened, Severity, open_path};
 
 use crate::view::quick::Form;
+use detail::Detail;
 
 /// The drives that always have a checkbox.
 const COMMON_DRIVES: [&str; 3] = ["C:", "D:", "E:"];
@@ -83,7 +86,7 @@ pub struct Quick {
     /// The name of the certificate file the user chose.
     pub certificate_file: Option<String>,
     pub certificate_error: Option<String>,
-    /// The triage settings that turning IIS logs off removed, for turning them on again.
+    /// The triage settings from when triage was removed, for adding it again.
     removed_triage: Option<Triage>,
 }
 
@@ -93,6 +96,7 @@ pub struct AppState {
     pub doc: Option<Doc>,
     pub error: Option<String>,
     pub quick: Quick,
+    pub detail: Detail,
     /// The input fields. The view creates them for each opened collector.
     pub form: Option<Form>,
     /// Reading a collector. Dropping it discards the result.
@@ -147,13 +151,15 @@ impl AppState {
                 self.form = None;
                 self.certificate = None;
                 self.error = None;
-                self.doc = Some(Doc {
+                let doc = Doc {
                     path,
                     opened,
                     now: before.clone(),
                     before,
                     acknowledged: BTreeSet::new(),
-                });
+                };
+                self.detail = Detail::new(&doc);
+                self.doc = Some(doc);
             }
             Err(error) => self.error = Some(error.to_string()),
         }
@@ -179,17 +185,20 @@ impl AppState {
 
     /// Whether the user changed anything that a save would write.
     pub fn dirty(&self) -> bool {
-        self.doc
-            .as_ref()
-            .is_some_and(|doc| !changes(&doc.before, &doc.now).is_empty())
+        let doc = self.doc.as_ref();
+        self.detail.has_number_fault()
+            || doc.is_some_and(|doc| !changes(&doc.before, &doc.now).is_empty())
     }
 
     /// Whether nothing about the collector or its settings prevents saving. Notes that still
     /// need ticking don't count.
     pub fn can_save(&self) -> bool {
+        let typed_wrong = self.detail.has_number_fault()
+            || self.param_problems().iter().any(|problem| problem.blocking);
         self.doc.as_ref().is_some_and(|doc| {
             let blocked = |severity| severity == Severity::Block;
-            doc.opened.view_only.is_none()
+            !typed_wrong
+                && doc.opened.view_only.is_none()
                 && !doc.opened.notes.iter().any(|note| blocked(note.severity))
                 && !doc.now.validate().iter().any(|problem| problem.blocking)
         })
@@ -202,8 +211,13 @@ impl AppState {
 
     /// The settings, if they may be changed.
     fn edit(&mut self) -> Option<&mut Settings> {
-        let doc = self.doc.as_mut()?;
-        doc.opened.view_only.is_none().then_some(&mut doc.now)
+        self.edit_doc().map(|doc| &mut doc.now)
+    }
+
+    fn edit_doc(&mut self) -> Option<&mut Doc> {
+        self.doc
+            .as_mut()
+            .filter(|doc| doc.opened.view_only.is_none())
     }
 
     pub fn set_output_folder(&mut self, path: String) {
@@ -318,19 +332,23 @@ impl AppState {
         true
     }
 
-    /// Turns IIS log collection on or off. If turning it off removes triage, turning it on again
-    /// brings back the drives and the other triage settings.
+    /// Turns IIS log collection on or off. If that adds triage, it comes back with the targets,
+    /// drives and other settings it had when it was removed.
     pub fn set_iis(&mut self, on: bool) {
+        if self.view_only() {
+            return;
+        }
         let removed = self.quick.removed_triage.take();
         let Some(now) = self.edit() else { return };
         let triage = now.triage.clone();
         if on && triage.is_none() {
-            now.triage = removed;
+            now.triage = removed.clone();
         }
         now.set_iis(on, Catalog::builtin());
         if now.triage.is_none() {
-            self.quick.removed_triage = triage;
+            self.quick.removed_triage = triage.or(removed);
         }
+        self.restore_artifact_order();
     }
 
     pub fn add_extra_path(&mut self) {
@@ -400,17 +418,17 @@ mod tests {
 
     const OLD: (u16, u16, u16) = (0, 74, 5);
 
-    fn opened(exe: &[u8]) -> AppState {
+    pub(super) fn opened(exe: &[u8]) -> AppState {
         let mut app = AppState::default();
         app.open_result("collector.exe".into(), open_bytes(exe, Catalog::builtin()));
         app
     }
 
-    fn app() -> AppState {
+    pub(super) fn app() -> AppState {
         opened(&fake_collector(AMD64, Some(OLD), &sample().to_bytes()))
     }
 
-    fn now(app: &AppState) -> &Settings {
+    pub(super) fn now(app: &AppState) -> &Settings {
         &app.doc.as_ref().expect("nothing is open").now
     }
 

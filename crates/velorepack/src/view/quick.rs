@@ -11,11 +11,17 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Div, Entity, IntoElement, SharedString, Subscription, Window, div, px,
+    AnyElement, App, Context, Div, Entity, IntoElement, Pixels, SharedString, Subscription, Window,
+    div, px,
 };
 use velorepack_core::settings::{Field, IisState, Protection, Settings};
 
+use super::artifacts::ArtifactFields;
+use super::behaviour::TriageFields;
+use super::limits::LimitFields;
+use super::section::list_height;
 use super::{Row, Tone, choose_file, message, row, text};
+use crate::state::detail::Detail;
 use crate::state::{AppState, Doc, ProtectionKind, drive_name, file_name, same_drive};
 
 type Choices = Vec<&'static str>;
@@ -27,13 +33,22 @@ pub struct Form {
     protection: Entity<SelectState<Choices>>,
     password: Entity<InputState>,
     drive: Entity<InputState>,
+    pub(super) artifacts: ArtifactFields,
+    pub(super) triage: TriageFields,
+    pub(super) limits: LimitFields,
+    pub(super) list_height: Pixels,
     /// One per extra path, in the same order.
     extra_paths: Vec<(Entity<InputState>, Subscription)>,
     _subscriptions: [Subscription; 5],
 }
 
 impl Form {
-    fn new(now: &Settings, window: &mut Window, cx: &mut Context<AppState>) -> Self {
+    fn new(
+        now: &Settings,
+        detail: &Detail,
+        window: &mut Window,
+        cx: &mut Context<AppState>,
+    ) -> Self {
         let output = field(&now.output_folder, "The folder it is run from", window, cx);
         let temp = field(&now.temp_folder, "The system temp folder", window, cx);
         let drive = field("", "F", window, cx);
@@ -67,6 +82,10 @@ impl Form {
             protection,
             password,
             drive,
+            artifacts: ArtifactFields::new(window, cx),
+            triage: TriageFields::new(now, window, cx),
+            limits: LimitFields::new(&now.limits, detail, window, cx),
+            list_height: list_height(window),
             extra_paths: Vec::new(),
             _subscriptions: subscriptions,
         }
@@ -140,7 +159,7 @@ impl Form {
     }
 }
 
-fn field(
+pub(super) fn field(
     value: &str,
     placeholder: &'static str,
     window: &mut Window,
@@ -160,11 +179,11 @@ fn password(settings: &Settings) -> String {
     }
 }
 
-fn on_change(
+pub(super) fn on_change(
     input: &Entity<InputState>,
     window: &mut Window,
     cx: &mut Context<AppState>,
-    set: fn(&mut AppState, String),
+    set: impl Fn(&mut AppState, String) + 'static,
 ) -> Subscription {
     cx.subscribe_in(input, window, move |this, input, event, _, cx| {
         if let InputEvent::Change = event {
@@ -181,13 +200,15 @@ impl AppState {
         let is_new = self.form.is_none();
         let form = self
             .form
-            .get_or_insert_with(|| Form::new(&doc.now, window, cx));
+            .get_or_insert_with(|| Form::new(&doc.now, &self.detail, window, cx));
         for path in &doc.now.extra_paths[form.extra_paths.len()..] {
             let input = form.add_extra_path(path, window, cx).clone();
             if !is_new {
                 input.update(cx, |input, cx| input.focus(window, cx));
             }
         }
+        form.list_height = list_height(window);
+        form.triage.sync(&doc.now, window, cx);
         let masked = !self.quick.password_shown;
         form.password.update(cx, |input, cx| {
             if input.presentation().is_masked() != masked {
@@ -236,11 +257,6 @@ impl AppState {
             .child(self.drives_row(doc, form, locked, cx))
             .child(self.iis_row(doc, locked, cx))
             .child(self.extra_paths_row(doc, form, locked, cx))
-            .children(problems(
-                doc,
-                |f| matches!(f, Field::Artifacts | Field::Limits),
-                cx,
-            ))
     }
 
     fn protection_row(&self, doc: &Doc, form: &Form, locked: bool, cx: &mut Context<Self>) -> Row {
@@ -494,7 +510,7 @@ fn read_small_file(path: &Path) -> Result<String, String> {
 }
 
 /// The messages about the settings whose field `belongs` here.
-fn problems(doc: &Doc, belongs: impl Fn(Field) -> bool, cx: &App) -> Vec<impl IntoElement> {
+pub(super) fn problems(doc: &Doc, belongs: impl Fn(Field) -> bool, cx: &App) -> Vec<AnyElement> {
     let found = doc.now.validate().into_iter().enumerate();
     found
         .filter(|(_, problem)| belongs(problem.field))
@@ -504,7 +520,7 @@ fn problems(doc: &Doc, belongs: impl Fn(Field) -> bool, cx: &App) -> Vec<impl In
             } else {
                 Tone::Warning
             };
-            message(("problem", i), tone, problem.text, cx)
+            message(("problem", i), tone, problem.text, cx).into_any_element()
         })
         .collect()
 }

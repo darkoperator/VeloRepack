@@ -58,7 +58,8 @@ impl Settings {
         }
     }
 
-    pub(super) fn high_level_targets(&self) -> Vec<String> {
+    /// The meta-targets that triage collects together with `Triage::targets`.
+    pub fn high_level_targets(&self) -> Vec<String> {
         self.args
             .get(TRIAGE)
             .and_then(|args| args.get(HIGH_LEVEL))

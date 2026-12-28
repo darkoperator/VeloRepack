@@ -1,5 +1,7 @@
 //! The window, driven without a screen.
 
+mod detail;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -10,8 +12,8 @@ use gpui_kit::base::Root;
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::{TestAppContextExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Entity, ExternalPaths, FileDropEvent, InputEvent as _,
-    Role, TestAppContext, Window, point, px, size,
+    AnyWindowHandle, App, AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent,
+    InputEvent as _, Role, TestAppContext, Window, point, px, size,
 };
 use velorepack_core::Error;
 use velorepack_core::catalog::Catalog;
@@ -76,9 +78,13 @@ struct Ui<'a> {
 
 impl<'a> Ui<'a> {
     fn new(cx: &'a mut TestAppContext) -> Self {
+        Self::of_height(cx, 760.)
+    }
+
+    fn of_height(cx: &'a mut TestAppContext, height: f32) -> Self {
         cx.update(gpui_kit::init);
         let mut app = None;
-        let window = cx.open_window(size(px(1100.), px(760.)), |window, cx| {
+        let window = cx.open_window(size(px(1100.), px(height)), |window, cx| {
             let view = cx.new(|_| AppState::default());
             app = Some(view.clone());
             Root::new(view, window, cx)
@@ -158,11 +164,11 @@ impl<'a> Ui<'a> {
             .read_with(self.cx, |app, _| matches!(app.screen, Screen::Loading(_)))
     }
 
-    fn click(&mut self, id: &'static str) {
+    fn click(&mut self, id: impl Into<ElementId>) {
         self.frame(|window, cx| window.click(id, cx));
     }
 
-    fn type_into(&mut self, id: &'static str, text: &str) {
+    fn type_into(&mut self, id: impl Into<ElementId>, text: &str) {
         self.frame(|window, cx| {
             window.click(id, cx);
             window.input(text, cx);
@@ -178,11 +184,11 @@ impl<'a> Ui<'a> {
         self.settings().triage.unwrap().drives
     }
 
-    fn checked(&mut self, id: &'static str) -> Option<bool> {
+    fn checked(&mut self, id: impl Into<ElementId>) -> Option<bool> {
         self.frame(|window, _| window.find(id).checked())
     }
 
-    fn disabled(&mut self, id: &'static str) -> bool {
+    fn disabled(&mut self, id: impl Into<ElementId>) -> bool {
         self.frame(|window, _| window.find(id).disabled() == Some(true))
     }
 

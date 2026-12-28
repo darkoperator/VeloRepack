@@ -155,7 +155,7 @@ fn read_triage(c: &CollectorConfig, cat: &Catalog, args: Option<&Value>) -> Tria
 }
 
 /// Velociraptor's spellings of a true `bool` parameter.
-pub(crate) fn truthy(value: &str) -> bool {
+pub fn truthy(value: &str) -> bool {
     ["y", "yes", "true", "ok"]
         .iter()
         .any(|t| value.eq_ignore_ascii_case(t))

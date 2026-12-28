@@ -1,6 +1,10 @@
 //! The window's contents: a header, the settings and a footer.
 
+mod artifacts;
+mod behaviour;
+mod limits;
 pub mod quick;
+mod section;
 #[cfg(test)]
 mod tests;
 
@@ -16,7 +20,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Div, ElementId, ExternalPaths, IntoElement, PathPromptOptions,
-    Render, RenderOnce, Role, SharedString, Task, TestSupportExt as _, Window, div, px,
+    Pixels, Render, RenderOnce, Role, SharedString, Task, TestSupportExt as _, Window, div, px,
 };
 use velorepack_core::catalog::Catalog;
 use velorepack_core::upgrade::Severity;
@@ -108,6 +112,17 @@ impl AppState {
                 .gap_5()
                 .children(alerts)
                 .child(self.quick_settings(doc, cx))
+                .child(
+                    v_flex()
+                        .pt_3()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .child(self.artifacts_section(doc, cx))
+                        .child(self.kape_section(doc, cx))
+                        .child(self.behaviour_section(doc, cx))
+                        .child(self.limits_section(doc, cx)),
+                )
                 .overflow_y_scrollbar(),
         )
     }
@@ -237,13 +252,23 @@ fn choose_file(
 #[derive(IntoElement)]
 struct Row {
     name: &'static str,
+    width: Pixels,
     content: Div,
 }
 
 fn row(name: &'static str) -> Row {
     Row {
         name,
+        width: px(112.),
         content: v_flex().flex_1().min_w_0().gap_2(),
+    }
+}
+
+impl Row {
+    /// With room for the longer names in the sections.
+    fn wide(mut self) -> Self {
+        self.width = px(152.);
+        self
     }
 }
 
@@ -256,7 +281,7 @@ impl ParentElement for Row {
 impl RenderOnce for Row {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         // As high as a control, so that the name lines up with the first one.
-        let name = h_flex().w(px(112.)).h(px(32.)).flex_shrink_0();
+        let name = h_flex().w(self.width).h(px(32.)).flex_shrink_0();
         h_flex()
             .items_start()
             .gap_4()

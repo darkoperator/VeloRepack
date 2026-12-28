@@ -210,6 +210,18 @@ fn secret_change(before: &str, after: &str) -> Option<&'static str> {
 /// Whether an argument's value must be kept out of summaries. The arguments of an artifact the
 /// catalog does not know are all treated so, since their types cannot be seen from here.
 fn is_secret(artifact: &str, name: &str) -> bool {
+    is_secret_name(name)
+        || Catalog::builtin()
+            .resolve(split_source(artifact).0)
+            .is_none_or(|def| {
+                def.params
+                    .iter()
+                    .any(|p| p.name == name && p.kind == "redacted")
+            })
+}
+
+/// Whether an argument of this name is likely to hold a credential.
+pub(super) fn is_secret_name(name: &str) -> bool {
     const NAMES: [&str; 8] = [
         "password",
         "passwd",
@@ -226,16 +238,7 @@ fn is_secret(artifact: &str, name: &str) -> bool {
         .filter(|c| c.is_alphanumeric())
         .collect::<String>()
         .to_lowercase();
-    if NAMES.iter().any(|n| plain.contains(n)) {
-        return true;
-    }
-    Catalog::builtin()
-        .resolve(split_source(artifact).0)
-        .is_none_or(|def| {
-            def.params
-                .iter()
-                .any(|p| p.name == name && p.kind == "redacted")
-        })
+    NAMES.iter().any(|n| plain.contains(n))
 }
 
 fn list_change(before: &[String], after: &[String]) -> Option<String> {

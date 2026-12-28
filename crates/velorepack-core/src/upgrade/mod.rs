@@ -23,7 +23,7 @@ use crate::config::{COLLECTOR, CollectorConfig, list, name_of, text};
 type Version = (u16, u16, u16);
 
 /// The definition that hands out tools packed in the exe.
-const FETCH_BINARY: &str = "Generic.Utils.FetchBinary";
+pub(crate) const FETCH_BINARY: &str = "Generic.Utils.FetchBinary";
 /// The oldest release whose `Collector` queries are known.
 const OLDEST_KNOWN: Version = (0, 74, 0);
 /// The release that `Catalog::changed_since_0745` compares with.
