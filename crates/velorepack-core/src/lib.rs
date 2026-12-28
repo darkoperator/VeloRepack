@@ -43,6 +43,8 @@ pub enum Error {
     BaseSignature,
     #[error("The stored Velociraptor exe is damaged or was changed. Import or download it again.")]
     BaseTampered,
+    #[error("The stored Velociraptor exe is gone. Import or download it again.")]
+    BaseMissing,
     /// Fixed text only: addresses and server answers may hold credentials.
     #[error("The download failed: {0}.")]
     Download(&'static str),

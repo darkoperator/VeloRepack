@@ -7789,6 +7789,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "velorepack-core",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

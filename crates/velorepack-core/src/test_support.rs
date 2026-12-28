@@ -6,10 +6,11 @@ use memchr::memmem;
 #[cfg(test)]
 use serde_json::Value;
 
-#[cfg(test)]
+use crate::Error;
 use crate::catalog::Catalog;
 use crate::config::CollectorConfig;
 use crate::container::compress;
+use crate::save::{SaveRequest, Saved, Verifier};
 
 type Version = (u16, u16, u16);
 
@@ -140,6 +141,20 @@ pub fn fake_collector(machine: u16, version: Option<Version>, plain: &[u8]) -> V
     exe.extend(compress(plain));
     exe.extend([b'#'; 64]);
     exe
+}
+
+/// An unpacked base exe in miniature: `filler` bytes of slot in 64-byte lines.
+pub fn fake_base(filler: usize) -> Vec<u8> {
+    let mut exe = b"JUNK".to_vec();
+    exe.extend_from_slice(MARKER_LINE);
+    exe.extend((0..filler).map(|i| if i % 64 == 63 { b'\n' } else { b'#' }));
+    exe.extend_from_slice(b"\0TAIL");
+    exe
+}
+
+/// `save::save` onto such an exe instead of the official one.
+pub fn save_onto(base: &[u8], verifier: &dyn Verifier, req: SaveRequest) -> Result<Saved, Error> {
+    crate::save::save_onto(base, None, verifier, Catalog::builtin(), req)
 }
 
 /// Adds an inventory that lists one bundled tool.

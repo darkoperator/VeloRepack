@@ -1,6 +1,7 @@
 //! The window, driven without a screen.
 
 mod detail;
+mod saving;
 
 use std::fs;
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ use velorepack_core::settings::{IisState, Protection, Settings};
 use velorepack_core::test_support::{AMD64, fake_collector, sample};
 use velorepack_core::upgrade::{Opened, open_bytes};
 
+use super::guard_closing;
 use crate::state::{AppState, ProtectionKind, Screen};
 
 const PASSWORD_WARNING: &str = "Anyone holding this collector can recover this password.";
@@ -29,7 +31,7 @@ const TEMP_WARNING: &str = "This folder must already exist on the target, on an 
                             system temp folder.";
 const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
 
-/// Reading a collector, under the control of a test.
+/// Something that takes as long as a test wants, such as reading a collector.
 #[derive(Clone, Default)]
 struct PendingRead(Arc<Mutex<ReadState>>);
 
@@ -41,7 +43,8 @@ struct ReadState {
 }
 
 impl PendingRead {
-    async fn result(self) -> Result<Opened, Error> {
+    /// Waits until the test calls `release`.
+    async fn released(&self) {
         std::future::poll_fn(|cx| {
             let mut state = self.0.lock().unwrap();
             if state.released {
@@ -52,6 +55,10 @@ impl PendingRead {
         })
         .await;
         self.0.lock().unwrap().done = true;
+    }
+
+    async fn result(self) -> Result<Opened, Error> {
+        self.released().await;
         let exe = fake_collector(AMD64, Some((0, 74, 5)), &sample().to_bytes());
         open_bytes(&exe, Catalog::builtin())
     }
@@ -82,10 +89,15 @@ impl<'a> Ui<'a> {
     }
 
     fn of_height(cx: &'a mut TestAppContext, height: f32) -> Self {
+        Self::showing(cx, height, AppState::default())
+    }
+
+    fn showing(cx: &'a mut TestAppContext, height: f32, state: AppState) -> Self {
         cx.update(gpui_kit::init);
         let mut app = None;
         let window = cx.open_window(size(px(1100.), px(height)), |window, cx| {
-            let view = cx.new(|_| AppState::default());
+            let view = cx.new(|_| state);
+            guard_closing(&view, window, cx);
             app = Some(view.clone());
             Root::new(view, window, cx)
         });

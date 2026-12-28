@@ -1,14 +1,20 @@
 //! Shows a Velociraptor offline collector's settings, changes them and saves a new collector.
 
+mod backend;
 mod state;
 mod view;
+
+use std::sync::Arc;
 
 use gpui_kit::component::Theme;
 use gpui_kit::{
     AppContext as _, SharedString, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 
+use backend::Official;
 use state::AppState;
+use velorepack_core::base::BaseStore;
+use view::guard_closing;
 
 fn main() {
     gpui_kit::application()
@@ -38,7 +44,11 @@ fn main() {
                         Theme::sync_system_appearance(Some(window), cx);
                     })
                     .detach();
-                cx.new(|_| AppState::default())
+                let backend = Official::new(BaseStore::default_location().ok());
+                let app = cx.new(|_| AppState::new(Arc::new(backend)));
+                guard_closing(&app, window, cx);
+                app.update(cx, |app, cx| app.check_base(cx));
+                app
             });
             cx.spawn(async move |cx| {
                 if let Err(error) = window.await {

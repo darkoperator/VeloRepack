@@ -2,10 +2,14 @@
 //!
 //! The changes are plain methods, so that they can be tested without a window.
 
+pub mod base;
 pub mod detail;
+pub mod saving;
+pub mod space;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui_kit::{AppContext as _, Context, Task};
 use velorepack_core::Error;
@@ -15,8 +19,13 @@ use velorepack_core::settings::{
 };
 use velorepack_core::upgrade::{Opened, Severity, open_path};
 
+use crate::backend::Backend;
 use crate::view::quick::Form;
+use crate::view::save_dialog::DialogFocus;
+use base::Base;
 use detail::Detail;
+use saving::{Dialog, Next};
+use space::Space;
 
 /// The drives that always have a checkbox.
 const COMMON_DRIVES: [&str; 3] = ["C:", "D:", "E:"];
@@ -28,10 +37,7 @@ pub enum Screen {
     /// Reading a file; the text says what is happening.
     Loading(String),
     Editing,
-    #[expect(
-        dead_code,
-        reason = "the screen that gets the base exe is not built yet"
-    )]
+    /// Getting the base exe.
     BaseSetup,
 }
 
@@ -41,8 +47,9 @@ pub struct Doc {
     pub opened: Opened,
     pub before: Settings,
     pub now: Settings,
+    /// What the last save wrote, if there was one.
+    pub saved: Option<Settings>,
     /// The ids of the notes the user has ticked.
-    #[expect(dead_code, reason = "read when saving, which is not built yet")]
     pub acknowledged: BTreeSet<String>,
 }
 
@@ -128,11 +135,36 @@ pub struct AppState {
     pub loading: Option<Task<()>>,
     /// Reading a certificate for the opened collector.
     pub certificate: Option<Task<()>>,
+    /// The way to the base exe. Without one nothing can be saved.
+    backend: Option<Arc<dyn Backend>>,
+    pub base: Base,
+    pub space: Space,
+    pub dialog: Option<Dialog>,
+    pub dialog_focus: Option<DialogFocus>,
 }
 
 impl AppState {
-    /// Reads a collector in the background and then shows it.
+    pub fn new(backend: Arc<dyn Backend>) -> Self {
+        Self {
+            backend: Some(backend),
+            ..Self::default()
+        }
+    }
+
+    /// Opens a collector, after asking if there are unsaved changes. The only way to do so.
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        if self.dirty() {
+            self.dialog = Some(Dialog::Unsaved(Next::Open(path)));
+        } else {
+            self.read(path, cx);
+        }
+    }
+
+    /// Reads a collector in the background and then shows it.
+    fn read(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let file = path.clone();
         let read = async move { open_path(&file, Catalog::builtin()) };
         self.load(path, read, cx);
@@ -176,10 +208,13 @@ impl AppState {
                 self.form = None;
                 self.certificate = None;
                 self.error = None;
+                self.dialog = None;
+                self.space = Space::default();
                 let doc = Doc {
                     path,
                     opened,
                     now: before.clone(),
+                    saved: None,
                     before,
                     acknowledged: BTreeSet::new(),
                 };
@@ -208,13 +243,14 @@ impl AppState {
         };
     }
 
-    /// Whether the user changed anything that a save would write.
+    /// Whether the user changed anything since the collector was opened or saved.
     pub fn dirty(&self) -> bool {
         let doc = self.doc.as_ref();
         self.detail.has_number_fault()
             || doc.is_some_and(|doc| {
                 let (config, cat) = (&doc.opened.config, Catalog::builtin());
-                !changes(&doc.before, &doc.now, config, cat).is_empty()
+                let saved = doc.saved.as_ref().unwrap_or(&doc.before);
+                !changes(saved, &doc.now, config, cat).is_empty()
             })
     }
 

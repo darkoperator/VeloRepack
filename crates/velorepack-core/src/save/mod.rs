@@ -111,12 +111,15 @@ pub fn save(
     if hex(&Sha256::digest(base)) != PIN.exe_sha256 {
         return Err(Error::BaseTampered);
     }
-    save_onto(base, verifier, cat, req)
+    let store = BaseStore::default_location().ok();
+    save_onto(base, store.as_ref().map(BaseStore::dir), verifier, cat, req)
 }
 
-/// `save` without the check of `base`, so that tests can use small stand-ins.
-fn save_onto(
+/// `save` without the check of `base`, so that tests can use small stand-ins. Nothing may be saved
+/// in the folder `store`.
+pub(crate) fn save_onto(
     base: &[u8],
+    store: Option<&Path>,
     verifier: &dyn Verifier,
     cat: &Catalog,
     req: SaveRequest,
@@ -131,8 +134,6 @@ fn save_onto(
     let sha256 = hex(&Sha256::digest(&output));
 
     let dest = std::path::absolute(req.dest)?;
-    let store = BaseStore::default_location().ok();
-    let store = store.as_ref().map(BaseStore::dir);
     guard::check_destination(&dest, req.source, base, store)?;
     // Checked again when the file gets its name. This spares the user the wait.
     if req.if_exists == IfExists::Refuse && fs::symlink_metadata(&dest).is_ok() {

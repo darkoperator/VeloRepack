@@ -286,15 +286,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::test_support::*;
 
-    /// An unpacked base exe in miniature: `filler` bytes of slot in 64-byte lines.
-    pub(crate) fn fake_base(filler: usize) -> Vec<u8> {
-        let mut exe = b"JUNK".to_vec();
-        exe.extend_from_slice(MARKER_LINE);
-        exe.extend((0..filler).map(|i| if i % 64 == 63 { b'\n' } else { b'#' }));
-        exe.extend_from_slice(b"\0TAIL");
-        exe
-    }
-
     /// Bytes that zlib cannot shrink (xorshift).
     pub(crate) fn noise(len: usize) -> Vec<u8> {
         let mut x = 0x2545_f491_4f6c_dd1d_u64;

@@ -14,10 +14,10 @@ use super::guard::check_destination;
 use super::*;
 use crate::base::hex;
 use crate::catalog::TRIAGE;
-use crate::container::tests::{fake_base, noise};
+use crate::container::tests::noise;
 use crate::container::{compress, find_slot, read_block};
 use crate::settings::Protection;
-use crate::test_support::{fake_collector, sample};
+use crate::test_support::{fake_base, fake_collector, sample};
 use crate::upgrade::{Severity, open_path};
 
 const AMD64: u16 = 0x8664;
@@ -103,7 +103,7 @@ impl Case {
     }
 
     fn save_with(&self, verifier: &dyn Verifier) -> Result<Saved, Error> {
-        save_onto(&self.base, verifier, cat(), self.request())
+        save_onto(&self.base, None, verifier, cat(), self.request())
     }
 
     fn save(&self) -> Saved {

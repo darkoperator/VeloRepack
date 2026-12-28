@@ -1,9 +1,11 @@
 //! The window's contents: a header, the settings and a footer.
 
 mod artifacts;
+mod base_setup;
 mod behaviour;
 mod limits;
 pub mod quick;
+pub mod save_dialog;
 mod section;
 #[cfg(test)]
 mod tests;
@@ -19,19 +21,35 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, ElementId, ExternalPaths, IntoElement, PathPromptOptions,
-    Pixels, Render, RenderOnce, Role, SharedString, Task, TestSupportExt as _, Window, div, px,
+    AnyElement, App, Context, Div, ElementId, Entity, ExternalPaths, IntoElement,
+    PathPromptOptions, Pixels, Render, RenderOnce, Role, SharedString, Task, TestSupportExt as _,
+    Window, div, px,
 };
 use velorepack_core::catalog::Catalog;
 use velorepack_core::upgrade::Severity;
 
+use crate::state::saving::Obstacle;
 use crate::state::{AppState, Doc, Screen, file_name};
+
+/// Asks before the window closes with unsaved changes, and keeps it open during a save.
+pub fn guard_closing(app: &Entity<AppState>, window: &Window, cx: &App) {
+    let app = app.clone();
+    window.on_window_should_close(cx, move |_, cx| {
+        app.update(cx, |app, cx| {
+            cx.notify();
+            app.request_close()
+        })
+    });
+}
 
 impl Render for AppState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_form(window, cx);
+        self.sync_dialog(window, cx);
+        self.measure(cx);
         let content = match (&self.screen, &self.doc) {
             (Screen::Loading(what), _) => loading(what.clone(), cx).into_any_element(),
+            (Screen::BaseSetup, _) => self.base_setup(cx),
             (Screen::Editing, Some(doc)) => v_flex()
                 .size_full()
                 .child(header(doc, cx))
@@ -42,6 +60,7 @@ impl Render for AppState {
         };
         div()
             .id("window")
+            .relative()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -53,6 +72,7 @@ impl Render for AppState {
                 }
             }))
             .child(content)
+            .children(self.dialog(window, cx))
     }
 }
 
@@ -76,6 +96,7 @@ impl AppState {
                     .child("Choose the collector's .exe file, or drop it here. It is never run."),
             )
             .child(open_button(cx).primary())
+            .children(self.base_line(cx))
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().w_full().max_w(px(560.)).child(banner(
                     "error",
@@ -128,40 +149,129 @@ impl AppState {
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = if self.view_only() {
-            "View only"
-        } else if !self.can_save() {
-            "Correct the errors above before saving"
-        } else if self.dirty() {
-            "Unsaved changes"
-        } else {
-            "No changes"
-        };
-        bar(cx)
+        let obstacle = self.obstacle();
+        // The other reasons have a line of their own.
+        let explained = matches!(obstacle, Some(Obstacle::NoBase | Obstacle::TooLarge));
+        let why = obstacle.filter(|_| !explained);
+        let status = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(text("footer-status", self.status().into()))
+            .children(why.map(|why| text("footer-why", why.text().into())));
+        v_flex()
+            .flex_shrink_0()
             .border_t_1()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(status),
+            .border_color(cx.theme().border)
+            .children(self.too_large_lines(cx))
+            .children(
+                self.base_line(cx)
+                    .map(|line| div().px_6().pt_3().child(line)),
             )
             .child(
-                Button::new("save")
-                    .primary()
-                    .label("Save new collector")
-                    .disabled(true),
+                bar(cx).child(status).child(
+                    Button::new("save")
+                        .primary()
+                        .label("Save new collector…")
+                        .disabled(obstacle.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.review();
+                            cx.notify();
+                        })),
+                ),
             )
+    }
+
+    /// The changes, the notes and the space used, in short.
+    fn status(&self) -> String {
+        let count = |n: usize, one: &str| match n {
+            1 => format!("1 {one}"),
+            n => format!("{n} {one}s"),
+        };
+        let mut parts = vec![match self.changes().len() {
+            0 => "No changes".into(),
+            n if self.dirty() => count(n, "change"),
+            n => format!("{}, saved", count(n, "change")),
+        }];
+        let notes = self.doc.as_ref().map_or(0, |doc| doc.opened.notes.len());
+        if notes > 0 {
+            parts.push(count(notes, "upgrade note"));
+        }
+        if let Some(usage) = &self.space.usage {
+            parts.push(format!("{}% of the space used", usage.percent()));
+        }
+        parts.join(" · ")
+    }
+
+    /// What the user can do about settings that don't fit.
+    fn too_large_lines(&self, cx: &App) -> Option<Div> {
+        let usage = self.space.usage.as_ref().filter(|usage| !usage.fits())?;
+        let sizes: Vec<String> = usage
+            .largest
+            .iter()
+            .map(|(name, size)| format!("{name} ({} bytes)", grouped(*size)))
+            .collect();
+        let size = format!(
+            "The settings are too large to save: they take up {} bytes, but only {} bytes are \
+             available.",
+            grouped(usage.used),
+            grouped(usage.capacity)
+        );
+        let triage = self
+            .doc
+            .as_ref()
+            .is_some_and(|doc| doc.now.triage.is_some());
+        let advice = if triage {
+            "Unticking Windows.Triage.Targets removes its definition. The others stay in the \
+             collector even if you untick them."
+        } else {
+            "They stay in the collector even if you untick them."
+        };
+        let largest = format!(
+            "The largest embedded artifacts are {}. {advice}",
+            sizes.join(", ")
+        );
+        let lines = v_flex()
+            .px_6()
+            .pt_3()
+            .gap_1()
+            .child(message("too-large", Tone::Error, size, cx))
+            .child(message("largest", Tone::Info, largest, cx));
+        Some(lines)
     }
 }
 
+/// `79,560` for 79560.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+fn show_version((major, minor, patch): (u16, u16, u16)) -> String {
+    format!("v{major}.{minor}.{patch}")
+}
+
+/// The release that collectors are saved onto.
+fn base_version() -> String {
+    show_version(Catalog::builtin().base_version())
+}
+
 fn header(doc: &Doc, cx: &mut Context<AppState>) -> impl IntoElement {
-    let show = |(major, minor, patch)| format!("v{major}.{minor}.{patch}");
-    let found = doc.opened.info.version.map(show);
+    let found = doc.opened.info.version.map(show_version);
     let found = found.unwrap_or_else(|| "unknown version".into());
     let version = if doc.opened.view_only.is_some() {
         found
     } else {
-        format!("{found} → {}", show(Catalog::builtin().base_version()))
+        format!("{found} → {}", base_version())
     };
     bar(cx)
         .border_b_1()
