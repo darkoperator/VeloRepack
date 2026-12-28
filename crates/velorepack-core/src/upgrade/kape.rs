@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Notes, Selection, default_of};
 use crate::catalog::{Catalog, TRIAGE, split_source};
-use crate::config::{CollectorConfig, list, name_of, named, text};
+use crate::config::{CollectorConfig, list, name_of, named, same_definition, text};
 use crate::settings::{normalise_drive, truthy};
 
 pub(super) const KAPE: &str = "Windows.KapeFiles.Targets";
@@ -50,8 +50,18 @@ pub(super) fn convert(
 
     // A collector that selects the new artifact itself keeps its own definition of it.
     let selects_triage = names.iter().any(|n| n == TRIAGE);
-    let triage = c
-        .definition(TRIAGE)
+    let own = c.definition(TRIAGE);
+    if !selects_triage && own.is_some_and(|own| !same_definition(own, cat.triage())) {
+        notes.acknowledge(
+            "triage-definition",
+            format!(
+                "This collector had its own version of {TRIAGE}, which was replaced with the one \
+                 VeloRepack ships. Any rules added to it are gone, so check the selected KAPE \
+                 targets."
+            ),
+        );
+    }
+    let triage = own
         .filter(|_| selects_triage)
         .unwrap_or(cat.triage())
         .clone();
@@ -158,11 +168,14 @@ fn converted_args(
     };
     let choices = target_names(triage);
     let mut selected = Vec::new();
+    let mut ignored = Vec::new();
 
     for (name, value) in old {
-        let value = text(Some(value));
         let id = format!("kape-option:{name}");
-        let is_bool = || named(params, name).is_some_and(|p| p["type"] == "bool");
+        let is_option = || {
+            named(params, name).is_some_and(|p| p["type"] == "bool")
+                || find_target(name, &choices).is_some()
+        };
         if [DEVICE, VSS_AGE].contains(&name.as_str()) {
             continue;
         }
@@ -179,28 +192,52 @@ fn converted_args(
                 id,
                 format!("The KAPE option {name} no longer exists and was dropped."),
             );
-        } else if is_on(&value) {
+        } else if argument_is_on(value) {
             selected.push(name.as_str());
-        } else if !is_off(&value) && !is_bool() && find_target(name, &choices).is_none() {
+        } else if is_option() {
+            if looks_on(&text(Some(value))) {
+                ignored.push(name.as_str());
+            }
+        } else if !is_off(&text(Some(value))) {
             notes.info(
                 id,
                 format!("The KAPE option {name} is not known and was dropped."),
             );
         }
     }
+    if !ignored.is_empty() {
+        notes.info(
+            "kape-ignored-options",
+            format!(
+                "The old collector ignored these KAPE options because of how they were set: {}. \
+                 They are still off, so select them under KAPE targets if you want them.",
+                ignored.join(", ")
+            ),
+        );
+    }
     let by_default = params
         .iter()
-        .filter(|p| p["type"] == "bool" && is_on(&text(p.get("default"))))
+        .filter(|p| p["type"] == "bool" && truthy(&text(p.get("default"))))
         .filter_map(name_of)
         .filter(|name| !old.contains_key(*name) && !NO_EQUIVALENT.contains(name));
     selected.extend(by_default);
 
     let mut targets: Vec<&str> = Vec::new();
     for name in selected {
-        match find_target(name, &choices) {
-            Some(target) if targets.contains(&target) => {}
-            Some(target) => targets.push(target),
-            None => note_unknown_target(name, &choices, notes),
+        let Some(target) = find_target(name, &choices) else {
+            note_unknown_target(name, &choices, notes);
+            continue;
+        };
+        if !target.eq_ignore_ascii_case(name) {
+            notes.info(
+                format!("kape-target-renamed:{name}"),
+                format!(
+                    "The KAPE target \"{name}\" is now called \"{target}\". It is still selected."
+                ),
+            );
+        }
+        if !targets.contains(&target) {
+            targets.push(target);
         }
     }
 
@@ -234,9 +271,18 @@ fn drives(text: &str) -> Vec<String> {
     drives
 }
 
-/// Velociraptor reads fewer spellings than this as on, and which ones depends on whether the
-/// value is an argument or a default. Accepting them all can only collect more.
-fn is_on(value: &str) -> bool {
+/// How Velociraptor reads a yes/no argument. Defaults in a definition are read by `truthy`,
+/// which accepts more.
+fn argument_is_on(value: &Value) -> bool {
+    match value {
+        Value::String(s) => matches!(s.as_str(), "Y" | "TRUE" | "true" | "True"),
+        Value::Number(n) => n.as_f64().is_some_and(|n| n > 0.0),
+        other => other == &Value::Bool(true),
+    }
+}
+
+/// Whether text was probably meant as yes.
+fn looks_on(value: &str) -> bool {
     truthy(value) || value == "1"
 }
 
@@ -255,16 +301,30 @@ fn target_names(triage: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// The target of this name, or else the only one with the same letters and digits: `$MFT` was
+/// once spelled `_MFT` and is now `MFT`. The globs of every such pair in 0.74.5 were compared, and
+/// the new target covers the old one.
 fn find_target<'a>(name: &str, choices: &[&'a str]) -> Option<&'a str> {
+    let plain = |name: &str| -> String {
+        let kept = name.chars().filter(char::is_ascii_alphanumeric);
+        kept.map(|c| c.to_ascii_lowercase()).collect()
+    };
     let exact = choices.iter().find(|c| **c == name);
-    exact
-        .or_else(|| choices.iter().find(|c| c.eq_ignore_ascii_case(name)))
-        .copied()
+    let found = exact.or_else(|| choices.iter().find(|c| c.eq_ignore_ascii_case(name)));
+    if let Some(found) = found {
+        return Some(found);
+    }
+    let wanted = plain(name);
+    let mut alike = choices.iter().filter(|c| plain(c) == wanted);
+    match (alike.next(), alike.next()) {
+        (Some(only), None) if !wanted.is_empty() => Some(only),
+        _ => None,
+    }
 }
 
 fn note_unknown_target(name: &str, choices: &[&str], notes: &mut Notes) {
-    // Names once spelled `$MFT` and `Notepad++` as `_MFT` and `Notepad__`; now `MFT`, `Notepad_`.
-    let respelled = name.trim_start_matches('_').replace("__", "_");
+    // `Notepad++` was once spelled `Notepad__` and is now `Notepad_`.
+    let respelled = name.replace("__", "_");
     let advice = match find_target(&respelled, choices) {
         Some(close) => format!("Select \"{close}\" instead if it is what you need."),
         None => "Look for a replacement under KAPE targets.".to_owned(),
@@ -432,26 +492,52 @@ mod tests {
     }
 
     #[test]
-    fn a_renamed_target_is_suggested() {
-        for (old, new) in [("_MFT", "\"MFT\""), ("Notepad__", "\"Notepad_\"")] {
-            let (_, notes) = kape(json!({old: "Y"}));
-            let text = &note(&notes, &format!("kape-target:{old}")).text;
-            assert!(text.contains(new), "{text}");
+    fn a_respelled_target_is_still_selected() {
+        for (old, new) in [
+            ("_Bitmap", "Bitmap"),
+            ("_Boot", "Boot"),
+            ("_J", "J"),
+            ("_LogFile", "LogFile"),
+            ("_MFT", "MFT"),
+            ("_MFTMirr", "MFTMirr"),
+            ("_SDS", "SDS"),
+            ("_T", "T"),
+            ("DC__", "DC_"),
+            ("Everything__VoidTools_", "Everything_VoidTools_"),
+            ("Nicotine__", "Nicotine_"),
+            ("QFinderPro__QNAP_", "QFinderPro_QNAP_"),
+        ] {
+            let (c, notes) = kape(json!({old: "Y"}));
+            assert_eq!(triage_list(&c, "Targets"), [new]);
+            assert_eq!(serious(&notes), [""; 0]);
+            let text = &note(&notes, &format!("kape-target-renamed:{old}")).text;
+            assert!(text.contains(old) && text.contains(&format!("\"{new}\"")));
         }
     }
 
     #[test]
-    fn options_are_on_in_every_accepted_spelling() {
+    fn a_respelled_target_with_two_matches_is_left_to_the_user() {
+        // `Notepad` is Windows Notepad, `Notepad_` is Notepad++.
+        let (c, notes) = kape(json!({"Notepad__": "Y"}));
+        assert!(triage_list(&c, "Targets").is_empty());
+        assert_eq!(serious(&notes), ["kape-target:Notepad__"]);
+        let text = &note(&notes, "kape-target:Notepad__").text;
+        assert!(text.contains("\"Notepad_\""), "{text}");
+    }
+
+    #[test]
+    fn arguments_are_on_only_where_velociraptor_reads_them_so() {
         for on in [
             json!("Y"),
-            json!("yes"),
+            json!("TRUE"),
+            json!("true"),
             json!("True"),
-            json!("1"),
             json!(true),
             json!(1),
         ] {
-            let (c, _) = kape(json!({"KapeTriage": on}));
+            let (c, notes) = kape(json!({"KapeTriage": on}));
             assert_eq!(triage_list(&c, "Targets"), ["KapeTriage"], "{on}");
+            assert!(!has(&notes, "kape-ignored-options"));
         }
         for off in [
             json!("N"),
@@ -459,11 +545,85 @@ mod tests {
             json!("0"),
             json!(""),
             json!(false),
+            json!(0),
+            json!(-1),
             json!(null),
         ] {
             let (c, notes) = kape(json!({"KapeTriage": off, "NoSuch": off}));
             assert!(triage_list(&c, "Targets").is_empty(), "{off}");
             assert!(!format!("{notes:?}").contains("NoSuch"), "{off}");
+            assert!(!has(&notes, "kape-ignored-options"));
+        }
+    }
+
+    #[test]
+    fn ambiguous_values_stay_off_and_are_noted_once() {
+        let (c, notes) = kape(json!({
+            "KapeTriage": "Y", "WSL": "1", "RemoteAdmin": "y", "_MFT": "yes", "ServerTriage": "Ok",
+        }));
+        assert_eq!(triage_list(&c, "Targets"), ["KapeTriage"]);
+        let ignored = note(&notes, "kape-ignored-options");
+        assert_eq!(ignored.severity, Severity::Info);
+        assert!(
+            ignored
+                .text
+                .contains("WSL, RemoteAdmin, _MFT, ServerTriage")
+        );
+        assert_eq!(serious(&notes), [""; 0]);
+    }
+
+    #[test]
+    fn definition_defaults_are_read_more_freely_than_arguments() {
+        for (default, on) in [
+            (json!("y"), true),
+            (json!("Yes"), true),
+            (json!("ok"), true),
+            (json!(true), true),
+            (json!("1"), false),
+            (json!("N"), false),
+        ] {
+            let (c, notes) = upgraded(|c| {
+                c.put_definition(old_definition(json!([
+                    {"name": "WSL", "type": "bool", "default": default},
+                ])));
+                set_args(c, KAPE, json!({}));
+            });
+            assert_eq!(
+                triage_list(&c, "Targets").len(),
+                usize::from(on),
+                "{default}"
+            );
+            assert!(!has(&notes, "kape-ignored-options"));
+        }
+    }
+
+    #[test]
+    fn replacing_a_different_triage_definition_needs_acknowledgement() {
+        let mut same = cat().triage().clone();
+        same["tools"] = json!([]);
+        let mut other = cat().triage().clone();
+        other["export"] = json!("LET X <= 1");
+        let mut more = cat().triage().clone();
+        more["parameters"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name": "Own"}));
+        for (own, replaced) in [(same, false), (other, true), (more, true)] {
+            for definition in [None, Some(stub())] {
+                let (c, notes) = upgraded(|c| {
+                    c.put_definition(own.clone());
+                    if let Some(definition) = definition {
+                        c.put_definition(definition);
+                    }
+                });
+                assert!(c.definition(TRIAGE) == Some(cat().triage()));
+                let ids = if replaced {
+                    vec!["triage-definition"]
+                } else {
+                    vec![]
+                };
+                assert_eq!(serious(&notes), ids);
+            }
         }
     }
 
@@ -664,6 +824,7 @@ mod tests {
             both(c, json!({"OwnTarget": "Y", "MFT": "Y"}), json!({}));
             c.put_definition(own.clone());
         });
+        assert!(!has(&notes, "triage-definition"));
         assert!(c.definition(TRIAGE) == Some(&own));
         assert_eq!(triage_list(&c, "Targets"), ["OwnTarget"]);
         assert!(has(&notes, "kape-target:MFT"));

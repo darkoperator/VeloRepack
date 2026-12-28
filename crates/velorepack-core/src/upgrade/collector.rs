@@ -1,6 +1,7 @@
 //! Rebuilds the definitions every collector carries the way the base release writes them.
 //!
-//! The parameters are those of the base's `Server.Utils.CreateCollector`. Since 0.74.5 it has
+//! The parameters are those of the base's `Server.Utils.CreateCollector`, and so are the defaults
+//! of those an old collector lacks, except for `LIMITS`. Since 0.74.5 it has
 //! only gained `Remapping`.
 
 use serde_json::{Map, Value, json};
@@ -8,6 +9,10 @@ use serde_json::{Map, Value, json};
 use super::{FETCH_BINARY, Notes, shown, vql_parts};
 use crate::catalog::{Catalog, Destination};
 use crate::config::{COLLECTOR, CollectorConfig, list, name_of, named};
+
+/// Without these an old collector ran unlimited, and 0 keeps it so. The base would limit progress
+/// to 1800 seconds, which could stop a long memory capture.
+const LIMITS: [&str; 3] = ["CpuLimit", "ProgressTimeout", "Timeout"];
 
 /// A parameter's name, type (empty for none) and default, if it has one.
 type Param = (&'static str, &'static str, Option<Value>);
@@ -29,7 +34,7 @@ fn collector_params() -> [Param; 15] {
             Some(json!("Collection-%Hostname%-%TIMESTAMP%")),
         ),
         ("CpuLimit", "int", Some(json!(0))),
-        ("ProgressTimeout", "int", Some(json!(1800))),
+        ("ProgressTimeout", "int", Some(json!(0))),
         ("Timeout", "int", Some(json!(0))),
         ("DeleteOnExit", "bool", Some(json!(false))),
         ("target_args", "json", Some(json!("{}"))),
@@ -77,17 +82,29 @@ pub(super) fn rebuild(c: &mut CollectorConfig, cat: &Catalog, notes: &mut Notes)
     }
 
     let old_params = old.map_or(&[][..], |def| list(def, "parameters"));
-    let added: Vec<&str> = collector_params()
+    let missing: Vec<&str> = collector_params()
         .into_iter()
         .map(|(name, ..)| name)
         .filter(|name| *name != REMAPPING && named(old_params, name).is_none())
         .collect();
+    let (limits, added): (Vec<&str>, Vec<&str>) =
+        missing.into_iter().partition(|name| LIMITS.contains(name));
+    if !limits.is_empty() {
+        notes.info(
+            "no-limits",
+            format!(
+                "This collector set no {}, so the new one has no such limit either. You can set \
+                 one under Limits and format.",
+                limits.join(", ")
+            ),
+        );
+    }
     if !added.is_empty() {
         notes.info(
             "new-settings",
             format!(
                 "The new version has settings this collector lacked: {}. They have standard \
-                 values, so check them, timeouts above all.",
+                 values, so check them under Limits and format.",
                 added.join(", ")
             ),
         );
@@ -289,11 +306,11 @@ mod tests {
             named(&c, "Collector", "Remapping"),
             &json!({"name": "Remapping", "default": ""})
         );
-        assert!(!has(&notes, "new-settings"));
+        assert!(!has(&notes, "new-settings") && !has(&notes, "no-limits"));
     }
 
     #[test]
-    fn missing_parameters_get_the_bases_defaults() {
+    fn missing_parameters_get_defaults_but_never_a_limit() {
         let (c, notes) = upgraded(|c| {
             let mut def = c.definition("Collector").unwrap().clone();
             def["parameters"]
@@ -302,18 +319,23 @@ mod tests {
                 .retain(|p| p["name"] == "Artifacts" || p["name"] == "Parameters");
             c.put_definition(def);
         });
-        assert_eq!(
-            named(&c, "Collector", "ProgressTimeout"),
-            &json!({"name": "ProgressTimeout", "type": "int", "default": 1800})
-        );
+        // Zero is no limit; the base's own default would stop a long memory capture.
+        for name in ["ProgressTimeout", "Timeout", "CpuLimit"] {
+            assert_eq!(
+                named(&c, "Collector", name),
+                &json!({"name": name, "type": "int", "default": 0})
+            );
+        }
         assert_eq!(c.param_text("Format"), "jsonl");
+        assert_eq!(c.param_text("Level"), "5");
         assert_eq!(c.param_text("encryption_scheme"), "None");
-        assert!(
-            note(&notes, "new-settings")
-                .text
-                .contains("ProgressTimeout")
-        );
-        assert!(!note(&notes, "new-settings").text.contains("Remapping"));
+        let added = &note(&notes, "new-settings").text;
+        assert!(added.contains("Format") && added.contains("Concurrency"));
+        for name in ["Remapping", "Timeout", "CpuLimit"] {
+            assert!(!added.contains(name), "{added}");
+        }
+        let limits = &note(&notes, "no-limits").text;
+        assert!(limits.contains("CpuLimit, ProgressTimeout, Timeout"));
     }
 
     #[test]

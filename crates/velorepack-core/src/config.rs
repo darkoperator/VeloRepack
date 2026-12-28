@@ -183,42 +183,53 @@ pub fn semantically_equal(
         return Err("artifact_definitions differ in number, name or order".into());
     }
     for (ours, theirs) in ours.iter().zip(theirs) {
-        let def = name_of(ours).unwrap_or("(unnamed)");
-        if trimmed(ours, "export") != trimmed(theirs, "export") {
-            return Err(format!("{def}.export differs"));
+        definition_kept(ours, theirs)?;
+    }
+    Ok(())
+}
+
+/// Whether two definitions have the same parameters and run the same VQL.
+pub(crate) fn same_definition(a: &Value, b: &Value) -> bool {
+    definition_kept(a, b).is_ok() && definition_kept(b, a).is_ok()
+}
+
+/// Checks that `theirs` has all that `ours` has; parameters it adds are ignored.
+fn definition_kept(ours: &Value, theirs: &Value) -> Result<(), String> {
+    let def = name_of(ours).unwrap_or("(unnamed)");
+    if trimmed(ours, "export") != trimmed(theirs, "export") {
+        return Err(format!("{def}.export differs"));
+    }
+    for param in list(ours, "parameters") {
+        let Some(name) = name_of(param) else { continue };
+        let Some(other) = named(list(theirs, "parameters"), name) else {
+            return Err(format!("{def}.{name} is missing"));
+        };
+        if text(param.get("type")) != text(other.get("type")) {
+            return Err(format!("{def}.{name}.type differs"));
         }
-        for param in list(ours, "parameters") {
-            let Some(name) = name_of(param) else { continue };
-            let Some(other) = named(list(theirs, "parameters"), name) else {
-                return Err(format!("{def}.{name} is missing"));
-            };
-            if text(param.get("type")) != text(other.get("type")) {
-                return Err(format!("{def}.{name}.type differs"));
-            }
-            if !same_default(param.get("default"), other.get("default")) {
-                return Err(format!("{def}.{name} differs"));
+        if !same_default(param.get("default"), other.get("default")) {
+            return Err(format!("{def}.{name} differs"));
+        }
+    }
+    let (ours, theirs) = (list(ours, "sources"), list(theirs, "sources"));
+    if ours.len() != theirs.len() {
+        return Err(format!("{def}.sources differ in number"));
+    }
+    for (i, (ours, theirs)) in ours.iter().zip(theirs).enumerate() {
+        for field in ["name", "precondition", "query"] {
+            if trimmed(ours, field) != trimmed(theirs, field) {
+                return Err(format!("{def}.sources[{i}].{field} differs"));
             }
         }
-        let (ours, theirs) = (list(ours, "sources"), list(theirs, "sources"));
-        if ours.len() != theirs.len() {
-            return Err(format!("{def}.sources differ in number"));
-        }
-        for (i, (ours, theirs)) in ours.iter().zip(theirs).enumerate() {
-            for field in ["name", "precondition", "query"] {
-                if trimmed(ours, field) != trimmed(theirs, field) {
-                    return Err(format!("{def}.sources[{i}].{field} differs"));
-                }
-            }
-            // Velociraptor derives `queries` from `query`, so it only matters on its own.
-            let split = |source| {
-                list(source, "queries")
-                    .iter()
-                    .map(|q| q.as_str().map(str::trim))
-                    .collect::<Vec<_>>()
-            };
-            if trimmed(ours, "query").is_empty() && split(ours) != split(theirs) {
-                return Err(format!("{def}.sources[{i}].queries differs"));
-            }
+        // Velociraptor derives `queries` from `query`, so it only matters on its own.
+        let split = |source| {
+            list(source, "queries")
+                .iter()
+                .map(|q| q.as_str().map(str::trim))
+                .collect::<Vec<_>>()
+        };
+        if trimmed(ours, "query").is_empty() && split(ours) != split(theirs) {
+            return Err(format!("{def}.sources[{i}].queries differs"));
         }
     }
     Ok(())
