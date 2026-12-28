@@ -29,6 +29,11 @@ pub enum Error {
     /// Holds the top-level key names only, never values.
     #[error("These aren't collector settings: there is no autoexec section (top-level keys: {}).", .found.join(", "))]
     NoAutoexec { found: Vec<String> },
+    /// Names the field, never its value.
+    #[error("The settings are malformed at {0}.")]
+    Malformed(String),
+    #[error("The settings define {0} more than once.")]
+    DuplicateDefinition(String),
     #[error("The file is damaged: {0}.")]
     Damaged(&'static str),
     #[error(transparent)]

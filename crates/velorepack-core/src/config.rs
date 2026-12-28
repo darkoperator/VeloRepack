@@ -1,5 +1,6 @@
 //! A lossless model over a collector's settings. Fields this code does not know about are kept.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
@@ -23,7 +24,8 @@ const COLLECTOR: &str = "Collector";
 const MAX_YAML_BRACKETS: usize = 50_000;
 
 impl CollectorConfig {
-    /// Reads JSON or YAML.
+    /// Reads JSON or YAML. Refuses known fields of the wrong type, which the accessors would
+    /// otherwise read as empty and the setters overwrite.
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() > MAX_PLAIN {
             return Err(Error::ConfigTooBig);
@@ -39,6 +41,7 @@ impl CollectorConfig {
                 .unwrap_or_default();
             return Err(Error::NoAutoexec { found });
         }
+        validate(&root["autoexec"])?;
         Ok(Self { root })
     }
 
@@ -189,6 +192,9 @@ pub fn semantically_equal(
             let Some(other) = named(list(theirs, "parameters"), name) else {
                 return Err(format!("{def}.{name} is missing"));
             };
+            if text(param.get("type")) != text(other.get("type")) {
+                return Err(format!("{def}.{name}.type differs"));
+            }
             if !same_default(param.get("default"), other.get("default")) {
                 return Err(format!("{def}.{name} differs"));
             }
@@ -216,6 +222,109 @@ pub fn semantically_equal(
         }
     }
     Ok(())
+}
+
+/// Checks the type of every known field that is present; null counts as absent.
+fn validate(autoexec: &Value) -> Result<(), Error> {
+    if !strings_or_null(&autoexec["argv"]) {
+        return Err(malformed("argv"));
+    }
+    let mut names = HashSet::new();
+    let definitions = mappings(&autoexec["artifact_definitions"], "artifact_definitions")?;
+    for (i, def) in definitions.iter().enumerate() {
+        let Some(name) = name_of(def) else {
+            return Err(malformed(format!("artifact_definitions[{i}].name")));
+        };
+        if !names.insert(name) {
+            return Err(Error::DuplicateDefinition(name.into()));
+        }
+        if !string_or_null(&def["export"]) {
+            return Err(malformed(format!("{name}.export")));
+        }
+        validate_parameters(name, &def["parameters"])?;
+        validate_sources(name, &def["sources"])?;
+    }
+    Ok(())
+}
+
+fn validate_parameters(def: &str, parameters: &Value) -> Result<(), Error> {
+    let at = format!("{def}.parameters");
+    for (i, param) in mappings(parameters, &at)?.iter().enumerate() {
+        let Some(name) = name_of(param) else {
+            return Err(malformed(format!("{at}[{i}].name")));
+        };
+        if !string_or_null(&param["type"]) {
+            return Err(malformed(format!("{def}.{name}.type")));
+        }
+        if def == COLLECTOR && !collector_default_is_valid(name, &param["default"]) {
+            return Err(malformed(format!("{def}.{name}")));
+        }
+    }
+    Ok(())
+}
+
+fn validate_sources(def: &str, sources: &Value) -> Result<(), Error> {
+    let at = format!("{def}.sources");
+    for (i, source) in mappings(sources, &at)?.iter().enumerate() {
+        for field in ["name", "precondition", "query"] {
+            if !string_or_null(&source[field]) {
+                return Err(malformed(format!("{at}[{i}].{field}")));
+            }
+        }
+        if !strings_or_null(&source["queries"]) {
+            return Err(malformed(format!("{at}[{i}].queries")));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a `Collector` parameter that is read as JSON holds the right shape of it.
+fn collector_default_is_valid(name: &str, default: &Value) -> bool {
+    if !matches!(
+        name,
+        "Artifacts" | "Parameters" | "encryption_args" | "target_args"
+    ) {
+        return true;
+    }
+    if default.is_null() || default.as_str() == Some("") {
+        return true;
+    }
+    // A string that is not JSON stays a string, which no arm below accepts.
+    match (name, decoded(default)) {
+        (_, Value::Null) => true,
+        ("Artifacts", list @ Value::Array(_)) => strings_or_null(&list),
+        ("Parameters", Value::Object(args)) => args.values().all(Value::is_object),
+        ("encryption_args" | "target_args", Value::Object(_)) => true,
+        _ => false,
+    }
+}
+
+fn malformed(at: impl Into<String>) -> Error {
+    Error::Malformed(at.into())
+}
+
+fn string_or_null(value: &Value) -> bool {
+    value.is_string() || value.is_null()
+}
+
+fn strings_or_null(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().all(Value::is_string),
+        other => other.is_null(),
+    }
+}
+
+/// The items of a list of mappings; null is an empty list.
+fn mappings<'a>(value: &'a Value, at: &str) -> Result<&'a [Value], Error> {
+    let items = match value {
+        Value::Array(items) => items.as_slice(),
+        Value::Null => &[],
+        _ => return Err(malformed(at)),
+    };
+    match items.iter().position(|item| !item.is_object()) {
+        Some(i) => Err(malformed(format!("{at}[{i}]"))),
+        None => Ok(items),
+    }
 }
 
 /// The array under `key`, or nothing if it is missing or not an array.
@@ -247,7 +356,7 @@ fn entry_named<'a>(items: &'a mut Vec<Value>, name: &str) -> &'a mut Value {
     &mut items[at]
 }
 
-/// The value as an object, replacing anything else with an empty one.
+/// The value as an object, replacing anything else (null, after `parse`) with an empty one.
 fn object(value: &mut Value) -> &mut Map<String, Value> {
     if !value.is_object() {
         *value = Value::Object(Map::new());
@@ -255,7 +364,7 @@ fn object(value: &mut Value) -> &mut Map<String, Value> {
     value.as_object_mut().expect("just made an object")
 }
 
-/// The array under `key`, replacing anything else with an empty one.
+/// The array under `key`, replacing anything else (null or absent, after `parse`) with an empty one.
 fn array_at<'a>(map: &'a mut Map<String, Value>, key: &str) -> &'a mut Vec<Value> {
     let value = map.entry(key).or_insert(Value::Null);
     if !value.is_array() {
@@ -576,17 +685,183 @@ mod tests {
         assert!(c.is_ok_and(|c| c.argv().is_empty()));
     }
 
+    /// Every case must be refused at `location`, without repeating anything it holds.
+    fn assert_malformed(location: &str, autoexecs: impl IntoIterator<Item = Value>) {
+        for autoexec in autoexecs {
+            let err = refusal(json!({ "autoexec": autoexec }).to_string().as_bytes());
+            assert!(
+                matches!(&err, Error::Malformed(at) if at == location),
+                "{location}: {err} for {autoexec}"
+            );
+            assert!(!format!("{err} {err:?}").contains("SECRET"), "{err}");
+        }
+    }
+
+    /// An `autoexec` with one definition.
+    fn one_def(def: Value) -> Value {
+        json!({ "artifact_definitions": [def] })
+    }
+
+    fn collector_default(name: &str, default: Value) -> Value {
+        one_def(json!({"name": "Collector", "parameters": [{"name": name, "default": default}]}))
+    }
+
     #[test]
-    fn wrongly_typed_fields_read_as_empty() {
-        for autoexec in [
+    fn argv_must_be_a_list_of_strings() {
+        assert_malformed(
+            "argv",
+            [
+                json!({"argv": "SECRET"}),
+                json!({"argv": 1}),
+                json!({"argv": ["SECRET", 1]}),
+                json!({"argv": [null]}),
+            ],
+        );
+    }
+
+    #[test]
+    fn definitions_must_be_a_list_of_named_mappings() {
+        let defs = |v: Value| json!({ "artifact_definitions": v });
+        assert_malformed(
+            "artifact_definitions",
+            [defs(json!("SECRET")), defs(json!({"name": "SECRET"}))],
+        );
+        assert_malformed(
+            "artifact_definitions[0]",
+            [defs(json!(["SECRET"])), defs(json!([null]))],
+        );
+        assert_malformed(
+            "artifact_definitions[1].name",
+            [
+                defs(json!([{"name": "A"}, {"export": "SECRET"}])),
+                defs(json!([{"name": "A"}, {"name": ["SECRET"]}])),
+            ],
+        );
+    }
+
+    #[test]
+    fn definition_names_must_be_unique() {
+        let text = json!({"autoexec": {"artifact_definitions": [
+            {"name": "Twice", "export": "SECRET"}, {"name": "Twice"}
+        ]}})
+        .to_string();
+        let err = refusal(text.as_bytes());
+        assert!(matches!(&err, Error::DuplicateDefinition(name) if name == "Twice"));
+        assert!(!format!("{err} {err:?}").contains("SECRET"));
+    }
+
+    #[test]
+    fn export_must_be_a_string() {
+        assert_malformed(
+            "D.export",
+            [one_def(json!({"name": "D", "export": ["SECRET"]}))],
+        );
+    }
+
+    #[test]
+    fn parameters_must_be_a_list_of_named_mappings() {
+        let def = |v: Value| one_def(json!({"name": "D", "parameters": v}));
+        assert_malformed("D.parameters", [def(json!(1)), def(json!({"a": "SECRET"}))]);
+        assert_malformed("D.parameters[0]", [def(json!(["SECRET"]))]);
+        assert_malformed(
+            "D.parameters[0].name",
+            [
+                def(json!([{"default": "SECRET"}])),
+                def(json!([{"name": 1, "default": "SECRET"}])),
+            ],
+        );
+        assert_malformed(
+            "D.P.type",
+            [def(json!([{"name": "P", "type": ["SECRET"]}]))],
+        );
+    }
+
+    #[test]
+    fn sources_must_be_a_list_of_mappings_with_text_queries() {
+        let def = |v: Value| one_def(json!({"name": "D", "sources": v}));
+        assert_malformed("D.sources", [def(json!(1)), def(json!("SECRET"))]);
+        assert_malformed("D.sources[0]", [def(json!([1])), def(json!(["SECRET"]))]);
+        for field in ["name", "precondition", "query"] {
+            assert_malformed(
+                &format!("D.sources[0].{field}"),
+                [def(json!([{ field: ["SECRET"] }]))],
+            );
+        }
+        assert_malformed(
+            "D.sources[0].queries",
+            [
+                def(json!([{"queries": "SECRET"}])),
+                def(json!([{"queries": ["SECRET", 1]}])),
+            ],
+        );
+    }
+
+    #[test]
+    fn collector_artifacts_must_be_a_list_of_strings() {
+        assert_malformed(
+            "Collector.Artifacts",
+            [
+                json!("SECRET"),
+                json!(r#"{"a":"SECRET"}"#),
+                json!(r#"["SECRET",1]"#),
+                json!(["SECRET", 1]),
+                json!(5),
+            ]
+            .map(|v| collector_default("Artifacts", v)),
+        );
+    }
+
+    #[test]
+    fn collector_json_parameters_must_hold_mappings() {
+        for name in ["Parameters", "encryption_args", "target_args"] {
+            assert_malformed(
+                &format!("Collector.{name}"),
+                [
+                    json!("SECRET"),
+                    json!(r#"["SECRET"]"#),
+                    json!(r#"{"SECRET""#),
+                    json!(["SECRET"]),
+                    json!(false),
+                ]
+                .map(|v| collector_default(name, v)),
+            );
+        }
+    }
+
+    #[test]
+    fn each_artifacts_arguments_must_be_a_mapping() {
+        assert_malformed(
+            "Collector.Parameters",
+            [
+                json!(r#"{"A":"SECRET"}"#),
+                json!({"A": {}, "B": ["SECRET"]}),
+                json!({"A": null}),
+            ]
+            .map(|v| collector_default("Parameters", v)),
+        );
+    }
+
+    #[test]
+    fn absent_null_and_empty_read_as_empty() {
+        let mut autoexecs = vec![
             json!({}),
-            json!({"argv": 1, "artifact_definitions": "x"}),
-            json!({"argv": [1, {}], "artifact_definitions": [1, "x", {"name": 2}]}),
-            json!({"artifact_definitions": [{"name": "Collector", "parameters": 1, "sources": 1}]}),
-            json!({"artifact_definitions": [{"name": "Collector", "sources": [1], "parameters": [
-                1, {"name": "Artifacts", "default": 5}, {"name": "Parameters", "default": "[1]"}
-            ]}]}),
-        ] {
+            json!({"argv": null, "artifact_definitions": null}),
+            one_def(json!({"name": "Collector"})),
+            one_def(
+                json!({"name": "Collector", "export": null, "parameters": null, "sources": null}),
+            ),
+            one_def(json!({"name": "Collector", "sources": [
+                {"name": null, "precondition": null, "query": null, "queries": null}
+            ]})),
+            one_def(
+                json!({"name": "Collector", "parameters": [{"name": "Artifacts", "type": null}]}),
+            ),
+        ];
+        for name in ["Artifacts", "Parameters", "encryption_args", "target_args"] {
+            autoexecs.push(collector_default(name, json!(null)));
+            autoexecs.push(collector_default(name, json!("")));
+        }
+        for autoexec in autoexecs {
             let c = parse(json!({ "autoexec": autoexec }));
             assert!(c.argv().is_empty());
             assert!(c.artifacts().is_empty());
@@ -595,16 +870,26 @@ mod tests {
             assert_eq!(c.param_text("Format"), "");
             assert_eq!(c.collector_query(), "");
             assert!(c.definition("Missing").is_none());
-            assert!(semantically_equal(&c, &c).is_ok());
+            assert_eq!(semantically_equal(&c, &c), Ok(()));
         }
     }
 
     #[test]
-    fn setters_repair_wrongly_typed_fields() {
+    fn other_definitions_keep_content_of_any_shape() {
+        let c = parse(json!({"autoexec": {"artifact_definitions": [{
+            "name": "D", "tools": 1, "extra": [null],
+            "parameters": [{"name": "Artifacts", "default": "not a list", "extra": {}}],
+            "sources": [{"notebook": "x"}],
+        }]}}));
+        assert_eq!(c.definition("D").unwrap()["extra"], json!([null]));
+    }
+
+    #[test]
+    fn setters_fill_absent_and_null_fields() {
         for autoexec in [
             json!({}),
-            json!({"artifact_definitions": "x"}),
-            json!({"artifact_definitions": [{"name": "Collector", "parameters": 1, "sources": [1]}]}),
+            json!({"argv": null, "artifact_definitions": null}),
+            one_def(json!({"name": "Collector", "parameters": null, "sources": null})),
         ] {
             let mut c = parse(json!({ "autoexec": autoexec }));
             c.set_param("Format", json!("csv"));
@@ -612,7 +897,41 @@ mod tests {
             assert_eq!(c.param_text("Format"), "csv");
             assert_eq!(c.collector_query(), "SELECT 1 FROM scope()");
             assert_eq!(c.definition_names(), ["Collector"]);
+            assert!(CollectorConfig::parse(&c.to_bytes()).is_ok());
         }
+    }
+
+    /// `put_definition` takes any value, so the accessors cannot rely on what `parse` checked.
+    #[test]
+    fn accessors_tolerate_a_malformed_definition() {
+        let mut c = parse(json!({"autoexec": {}}));
+        c.put_definition(json!({"name": "Collector", "sources": [1], "parameters": [
+            1, {"name": "Artifacts", "default": 5}, {"name": "Parameters", "default": "[1]"}
+        ]}));
+        assert!(c.artifacts().is_empty());
+        assert!(c.artifact_args().is_empty());
+        assert_eq!(c.collector_query(), "");
+        assert_eq!(semantically_equal(&c, &c), Ok(()));
+    }
+
+    #[test]
+    fn missing_null_and_empty_types_are_equal() {
+        let typed = |kind: Value| {
+            parse(json!({"autoexec": one_def(
+                json!({"name": "D", "parameters": [{"name": "P", "type": kind}]})
+            )}))
+        };
+        let untyped = parse(json!({"autoexec": one_def(
+            json!({"name": "D", "parameters": [{"name": "P"}]})
+        )}));
+        for kind in [json!(null), json!("")] {
+            assert_eq!(semantically_equal(&untyped, &typed(kind.clone())), Ok(()));
+            assert_eq!(semantically_equal(&typed(kind), &untyped), Ok(()));
+        }
+        assert_eq!(
+            semantically_equal(&typed(json!("json_array")), &untyped),
+            Err("D.P.type differs".into())
+        );
     }
 
     #[test]
@@ -750,7 +1069,14 @@ mod tests {
     #[test]
     fn inequality_is_found_and_located() {
         type Change = fn(&mut Value);
-        let cases: [(Change, &str); 9] = [
+        let cases: [(Change, &str); 10] = [
+            (
+                |a| {
+                    let param = &mut a["artifact_definitions"][1]["parameters"][0];
+                    param.as_object_mut().unwrap().remove("type");
+                },
+                "Collector.Artifacts.type",
+            ),
             (|a| a["argv"] = json!(["SECRET"]), "argv"),
             (
                 |a| a["artifact_definitions"].as_array_mut().unwrap().swap(0, 2),
