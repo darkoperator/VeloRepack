@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 
-use super::changes::is_secret_name;
 use super::{HELD, HIGH_LEVEL, Settings, list_text, truthy};
 use crate::catalog::{ArtifactDef, Catalog, EXTRA_PATHS_NAME, ParamDef, TRIAGE, split_source};
 use crate::config::{COLLECTOR, CollectorConfig};
@@ -35,11 +34,22 @@ impl ParamDef {
             "bool" => Control::Check,
             "choices" if !self.choices.is_empty() => Control::Choice,
             "multichoice" if !self.choices.is_empty() => Control::Checklist,
-            "int" | "int64" | "integer" => Control::Number,
-            "redacted" | "hidden" => Control::Hidden,
-            "" | "string" if is_secret_name(&self.name) => Control::Hidden,
+            _ if self.is_sensitive() => Control::Hidden,
+            _ if self.is_number() => Control::Number,
             _ => Control::Text,
         }
+    }
+
+    /// Whether the value can be a credential. The editor masks such a parameter unless it is
+    /// ticked or chosen from a list, and the summary of changes never shows its value.
+    pub fn is_sensitive(&self) -> bool {
+        let kind = self.kind.to_ascii_lowercase();
+        ["redacted", "hidden"].contains(&kind.as_str()) || is_secret_name(&self.name)
+    }
+
+    fn is_number(&self) -> bool {
+        let kind = self.kind.to_ascii_lowercase();
+        ["int", "int64", "integer"].contains(&kind.as_str())
     }
 
     /// Whether two values mean the same to the artifact.
@@ -57,6 +67,27 @@ impl ParamDef {
                 _ => false,
             }
     }
+}
+
+/// Whether an argument of this name is likely to hold a credential.
+fn is_secret_name(name: &str) -> bool {
+    const NAMES: [&str; 8] = [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "credential",
+        "apikey",
+        "accesskey",
+        "privatekey",
+    ];
+    // `access_key`, `Access-Key` and `Access Key` are all `accesskey`.
+    let plain: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect::<String>()
+        .to_lowercase();
+    NAMES.iter().any(|n| plain.contains(n))
 }
 
 /// The definition of an artifact that a saved collector would use: its own, or else the base's.
@@ -125,14 +156,12 @@ pub fn param_fault(param: &ParamDef, value: &str) -> Option<&'static str> {
     if value == param.default {
         return None;
     }
-    match param.control() {
-        Control::Number if !is_integer(value) => {
-            Some("Enter a whole number, without spaces or other characters.")
-        }
-        Control::Checklist if choices_in(value).is_none() => {
-            Some("This is not a list of choices, so it can't be shown as one.")
-        }
-        _ => None,
+    if param.is_number() && !is_integer(value) {
+        Some("Enter a whole number, without spaces or other characters.")
+    } else if param.control() == Control::Checklist && choices_in(value).is_none() {
+        Some("This is not a list of choices, so it can't be shown as one.")
+    } else {
+        None
     }
 }
 
@@ -254,7 +283,9 @@ mod tests {
             (param("regex", ""), Control::Text),
             (named("", "Api Key"), Control::Hidden),
             (named("string", "S3Secret"), Control::Hidden),
-            (named("regex", "TokenRegex"), Control::Text),
+            (named("regex", "TokenRegex"), Control::Hidden),
+            (named("csv", "Credentials"), Control::Hidden),
+            (named("bool", "UseToken"), Control::Check),
             // Nothing to choose from.
             (param("choices", ""), Control::Text),
             (param("multichoice", ""), Control::Text),
@@ -412,6 +443,43 @@ mod tests {
         assert_eq!(theirs.params[1].choices, ["x", "1"]);
         assert!(has_own_control(TRIAGE, "Targets") && !has_own_control(NAME, "Targets"));
         assert!(!has_own_control(TRIAGE, "MaxFileSize"));
+    }
+
+    /// A collector's own definition can hold a credential as a default.
+    #[test]
+    fn debug_output_shows_no_defaults_or_choices() {
+        let mut c = upgraded();
+        c.put_definition(json!({
+            "name": NAME,
+            "description": "hunter2",
+            "parameters": [
+                {"name": "Token", "type": "redacted", "default": "hunter2"},
+                {"name": "Plain", "type": "choices", "default": "hunter2",
+                 "description": "hunter2", "choices": ["hunter2"]},
+            ],
+        }));
+        let mut s = read(&c);
+        s.artifacts.push(NAME.into());
+        let all = listed(&s, &c, cat());
+        let theirs = all.iter().find(|a| a.name == NAME).unwrap();
+        let def = theirs.def.as_ref().unwrap();
+        assert_eq!(def.params[0].default, "hunter2");
+        let shown = format!("{all:?} {def:?} {:#?} {:?}", def.params, def.params[1]);
+        assert!(!shown.contains("hunter2"));
+        for name in [NAME, "Token", "redacted", "Plain", "choices"] {
+            assert!(shown.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_number_that_is_hidden_is_still_checked() {
+        let pin = ParamDef {
+            name: "TokenId".into(),
+            ..param("int", "")
+        };
+        assert_eq!(pin.control(), Control::Hidden);
+        assert!(param_fault(&pin, "abc").is_some());
+        assert_eq!(param_fault(&pin, "7"), None);
     }
 
     #[test]

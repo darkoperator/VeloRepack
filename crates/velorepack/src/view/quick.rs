@@ -43,6 +43,11 @@ pub struct Form {
 }
 
 impl Form {
+    /// Drops the fields of an artifact whose parameters changed by other means than typing.
+    pub fn forget_params(&mut self, artifact: &str) {
+        self.artifacts.forget(artifact);
+    }
+
     fn new(
         now: &Settings,
         detail: &Detail,

@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::{AppContext as _, Context, Task};
 use velorepack_core::Error;
-use velorepack_core::catalog::Catalog;
+use velorepack_core::catalog::{Catalog, TRIAGE};
 use velorepack_core::settings::{
-    Protection, Settings, Triage, changes, normalise_drive, normalise_extra_path,
+    HIGH_LEVEL, Protection, Settings, Triage, changes, normalise_drive, normalise_extra_path,
 };
 use velorepack_core::upgrade::{Opened, Severity, open_path};
 
@@ -86,8 +86,33 @@ pub struct Quick {
     /// The name of the certificate file the user chose.
     pub certificate_file: Option<String>,
     pub certificate_error: Option<String>,
-    /// The triage settings from when triage was removed, for adding it again.
-    removed_triage: Option<Triage>,
+    /// What triage was when it was removed, for adding it again.
+    removed_triage: Option<RemovedTriage>,
+}
+
+#[derive(Clone)]
+struct RemovedTriage {
+    triage: Triage,
+    /// The argument with the high-level targets, which `Triage` doesn't hold.
+    high_level: Option<String>,
+}
+
+impl RemovedTriage {
+    fn of(now: &Settings) -> Option<Self> {
+        let args = now.args.get(TRIAGE);
+        Some(Self {
+            triage: now.triage.clone()?,
+            high_level: args.and_then(|args| args.get(HIGH_LEVEL)).cloned(),
+        })
+    }
+
+    fn restore(self, now: &mut Settings) {
+        now.triage = Some(self.triage);
+        if let Some(high_level) = self.high_level {
+            let args = now.args.entry(TRIAGE.into()).or_default();
+            args.insert(HIGH_LEVEL.into(), high_level);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -187,7 +212,10 @@ impl AppState {
     pub fn dirty(&self) -> bool {
         let doc = self.doc.as_ref();
         self.detail.has_number_fault()
-            || doc.is_some_and(|doc| !changes(&doc.before, &doc.now).is_empty())
+            || doc.is_some_and(|doc| {
+                let (config, cat) = (&doc.opened.config, Catalog::builtin());
+                !changes(&doc.before, &doc.now, config, cat).is_empty()
+            })
     }
 
     /// Whether nothing about the collector or its settings prevents saving. Notes that still
@@ -338,17 +366,40 @@ impl AppState {
         if self.view_only() {
             return;
         }
-        let removed = self.quick.removed_triage.take();
+        let earlier = self.quick.removed_triage.clone();
         let Some(now) = self.edit() else { return };
-        let triage = now.triage.clone();
-        if on && triage.is_none() {
-            now.triage = removed.clone();
+        let was = RemovedTriage::of(now);
+        if on
+            && was.is_none()
+            && let Some(earlier) = &earlier
+        {
+            now.triage = Some(Triage {
+                targets: Vec::new(),
+                ..earlier.triage.clone()
+            });
+            if let Some(args) = now.args.get_mut(TRIAGE) {
+                args.remove(HIGH_LEVEL);
+            }
         }
         now.set_iis(on, Catalog::builtin());
-        if now.triage.is_none() {
-            self.quick.removed_triage = triage.or(removed);
+        if now.triage.is_none()
+            && let Some(mut was) = was
+        {
+            // Only the IIS logs were left. The targets from before them are worth more.
+            if let Some(earlier) = earlier {
+                was.triage.targets = earlier.triage.targets;
+                was.high_level = earlier.high_level;
+            }
+            self.quick.removed_triage = Some(was);
         }
+        self.forget_triage_fields();
         self.restore_artifact_order();
+    }
+
+    fn forget_triage_fields(&mut self) {
+        if let Some(form) = &mut self.form {
+            form.forget_params(TRIAGE);
+        }
     }
 
     pub fn add_extra_path(&mut self) {

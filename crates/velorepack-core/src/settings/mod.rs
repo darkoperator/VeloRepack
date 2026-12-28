@@ -177,7 +177,7 @@ pub(super) const HELD: [&str; 4] = [
 
 /// The triage parameter naming meta-targets, collected together with `Targets`. It stays in
 /// `args`, where an absent one means none: `read` fills in a definition's default.
-pub(super) const HIGH_LEVEL: &str = "HighLevelTargets";
+pub const HIGH_LEVEL: &str = "HighLevelTargets";
 
 /// The `Collector` parameters that hold the protection.
 pub(super) const SCHEME: &str = "encryption_scheme";

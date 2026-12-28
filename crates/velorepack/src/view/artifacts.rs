@@ -15,7 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, ListAlignment, ListState, SharedString, Subscription,
+    AnyElement, Context, Div, Entity, ListAlignment, ListState, Role, SharedString, Subscription,
     TestSupportExt as _, Window, div, list, px,
 };
 use velorepack_core::catalog::{ParamDef, TRIAGE};
@@ -68,6 +68,11 @@ impl ArtifactFields {
             params: HashMap::new(),
             _subscription: subscription,
         }
+    }
+
+    /// Drops an artifact's fields. They are created again from the settings.
+    pub fn forget(&mut self, artifact: &str) {
+        self.params.retain(|(name, _), _| name != artifact);
     }
 
     fn reset_rows(&self, count: usize) {
@@ -493,6 +498,10 @@ impl AppState {
         });
         let boxes: Vec<_> = boxes.collect();
         h_flex()
+            .id(id)
+            .role(Role::Group)
+            .aria_label(label)
+            .test_support()
             .flex_wrap()
             .min_h(px(32.))
             .gap_x_5()

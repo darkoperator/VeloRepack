@@ -214,6 +214,55 @@ fn only_rows_in_view_are_drawn(cx: &mut TestAppContext) {
     }
 }
 
+/// In a window of the usual size, the wheel moves the list first and then the page.
+#[gpui_kit::test]
+fn the_wheel_moves_the_list_and_then_the_page(cx: &mut TestAppContext) {
+    let mut ui = Ui::with_sample(cx);
+    ui.click("artifacts");
+    ui.state(|app| app.toggle_section(Section::Limits));
+    let top = |ui: &mut Ui| ui.frame(|w, _| w.find("artifact-rows").bounds().origin.y);
+    let wheel = |ui: &mut Ui, over: &'static str, y: f32| {
+        ui.frame(|window, cx| {
+            let delta = ScrollDelta::Pixels(point(px(0.), px(y)));
+            window.scroll(over, delta, cx);
+        });
+    };
+    let first = artifact("Custom.TSIR.SystemOverview");
+    let opened = top(&mut ui);
+    // With the pointer above the list, the page moves. Then the whole list is in view.
+    wheel(&mut ui, "artifacts", -250.);
+    let before = top(&mut ui);
+    assert!(before < opened, "the page scrolled");
+    assert!(ui.has(first.clone()));
+
+    wheel(&mut ui, "artifact-rows", -600.);
+    assert!(!ui.has(first.clone()), "the list scrolled");
+    assert_eq!(top(&mut ui), before, "the page did not");
+    ui.frame(|window, _| assert!(!window.find("prompt").visible()));
+
+    // To the end of the list, and from there on down the page.
+    let mut steps = 0;
+    while top(&mut ui) == before {
+        wheel(&mut ui, "artifact-rows", -1500.);
+        steps += 1;
+        assert!(steps < 100, "the page never scrolls");
+    }
+    assert!(steps > 5, "the list ended after {steps}");
+    let last = ui.app.read_with(ui.cx, |app, _| {
+        artifact(&app.detail.artifacts.last().unwrap().name)
+    });
+    assert!(ui.has(last), "the list is at its end");
+    for _ in 0..20 {
+        if ui.frame(|window, _| window.find("prompt").visible()) {
+            break;
+        }
+        wheel(&mut ui, "limits", -100.);
+    }
+    let was = ui.settings().limits.prompt;
+    ui.click("prompt");
+    assert_eq!(ui.settings().limits.prompt, !was);
+}
+
 #[gpui_kit::test]
 fn selecting_shows_parameters(cx: &mut TestAppContext) {
     let mut ui = Ui::tall(cx, (0, 74, 5));
@@ -273,6 +322,13 @@ async fn control_matches_type(cx: &mut TestAppContext) {
     ui.search(Section::Artifacts, SRUM);
     ui.click(artifact(SRUM));
     let table = |name: &str| id(format!("param:{SRUM}:Tables:{name}"));
+    let list = param(SRUM, "Tables");
+    ui.reveal(list.clone());
+    ui.frame(|window, _| {
+        assert_eq!(window.find(list.clone()).role(), Some(Role::Group));
+        assert_eq!(window.find(list.clone()).label(), Some("Tables"));
+        assert!(window.within(list).find(table("Network Usage")).visible());
+    });
     assert_eq!(ui.checked(table("Network Usage")), Some(true));
     assert_eq!(ui.checked(table("SruDbIdMapTable")), Some(false));
     ui.click(table("Network Usage"));

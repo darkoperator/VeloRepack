@@ -8,7 +8,7 @@ use velorepack_core::settings::{
     FilePolicy, Limits, Listed, Triage, definition, has_own_control, listed, param_fault,
 };
 
-use super::{AppState, Doc};
+use super::{AppState, Doc, RemovedTriage};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Section {
@@ -290,17 +290,21 @@ impl AppState {
         if name == TRIAGE {
             let removed = self.quick.removed_triage.take();
             let Some(now) = self.edit() else { return };
-            let triage = now.triage.take();
-            if on {
-                now.triage = Some(removed.unwrap_or_else(|| Triage {
+            if !on {
+                let triage = RemovedTriage::of(now);
+                now.triage = None;
+                self.quick.removed_triage = triage;
+            } else if let Some(removed) = removed {
+                removed.restore(now);
+            } else {
+                now.triage = Some(Triage {
                     targets: Vec::new(),
                     drives: vec!["C:".into()],
                     policy: FilePolicy::AllFiles,
                     slow_searches: true,
-                }));
-            } else {
-                self.quick.removed_triage = triage;
+                });
             }
+            self.forget_triage_fields();
         }
         let Some(now) = self.edit() else { return };
         now.artifacts.retain(|a| a != name);
@@ -420,6 +424,8 @@ fn in_order_of(items: &mut [String], original: &[String]) {
 
 #[cfg(test)]
 mod tests {
+    use velorepack_core::settings::Settings;
+
     use velorepack_core::settings::IisState;
     use velorepack_core::test_support::{AMD64, fake_collector, sample};
 
@@ -484,12 +490,75 @@ mod tests {
         app.set_target("Chrome", false);
         app.set_artifact(TRIAGE, true);
         assert!(*now(&app) == before);
+    }
 
+    /// Edited triage with a high-level target, and how it was before clearing.
+    fn edited_triage() -> (AppState, Settings) {
+        let mut app = app();
+        app.set_drive("E:", true);
+        app.set_policy(FilePolicy::HashOnly);
+        app.set_slow_searches(false);
+        app.set_param(TRIAGE, "MaxFileSize", "7");
+        app.set_choice(TRIAGE, "HighLevelTargets", "_Live", true);
+        let before = now(&app).clone();
+        assert_eq!(before.high_level_targets(), ["_Live"]);
+        (app, before)
+    }
+
+    /// Whether triage collects the IIS logs alone, set up otherwise like `before`.
+    fn only_iis(app: &AppState, before: &Settings) -> bool {
+        let expected = Triage {
+            targets: vec!["IISLogFiles".into()],
+            ..before.triage.clone().unwrap()
+        };
+        let now = now(app);
+        now.triage == Some(expected) && now.high_level_targets().is_empty()
+    }
+
+    #[test]
+    fn iis_after_clearing_triage_collects_only_iis() {
+        let (mut app, before) = edited_triage();
         app.set_artifact(TRIAGE, false);
         app.set_iis(true);
-        assert_eq!(now(&app).iis(), IisState::IncludedBy("ServerTriage"));
-        let targets = &now(&app).triage.as_ref().unwrap().targets;
-        assert!(targets.starts_with(&before.triage.unwrap().targets));
+        assert!(only_iis(&app, &before));
+        assert_eq!(now(&app).iis(), IisState::On);
+        let read = Settings::read(&saved(&app), Catalog::builtin());
+        assert_eq!(read.triage, now(&app).triage);
+        assert!(read.high_level_targets().is_empty());
+
+        // Turning it off again leaves triage cleared, with everything still remembered.
+        app.set_iis(false);
+        assert!(now(&app).triage.is_none());
+        app.set_artifact(TRIAGE, true);
+        assert!(*now(&app) == before);
+    }
+
+    #[test]
+    fn edits_made_while_only_iis_was_collected_are_kept() {
+        let (mut app, before) = edited_triage();
+        app.set_artifact(TRIAGE, false);
+        app.set_iis(true);
+        app.set_policy(FilePolicy::ExcludeSigned);
+        app.set_iis(false);
+        app.set_artifact(TRIAGE, true);
+        let expected = Triage {
+            policy: FilePolicy::ExcludeSigned,
+            ..before.triage.clone().unwrap()
+        };
+        assert_eq!(now(&app).triage, Some(expected));
+        assert_eq!(now(&app).high_level_targets(), ["_Live"]);
+    }
+
+    /// Clearing always remembers what is there at that moment, so ticking again undoes it.
+    #[test]
+    fn clearing_after_iis_remembers_only_iis() {
+        let (mut app, before) = edited_triage();
+        app.set_artifact(TRIAGE, false);
+        app.set_iis(true);
+        app.set_artifact(TRIAGE, false);
+        assert!(now(&app).triage.is_none());
+        app.set_artifact(TRIAGE, true);
+        assert!(only_iis(&app, &before));
     }
 
     #[test]

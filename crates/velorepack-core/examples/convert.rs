@@ -180,7 +180,7 @@ fn convert(
             writeln!(out, "IIS logs: already included by the {target} target")?;
         }
     }
-    let changed = changes(&before, &settings);
+    let changed = changes(&before, &settings, &opened.config, cat);
     if changed.is_empty() {
         writeln!(out, "Changes: none")?;
     }

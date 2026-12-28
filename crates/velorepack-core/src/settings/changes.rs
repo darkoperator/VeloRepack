@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{FilePolicy, Protection, Settings};
-use crate::catalog::{Catalog, TRIAGE, split_source};
+use super::{FilePolicy, Protection, Settings, definition};
+use crate::catalog::{Catalog, TRIAGE};
+use crate::config::CollectorConfig;
 
 /// One line of the summary of what the user changed. Holds no secrets.
 #[derive(Clone, PartialEq, Debug)]
@@ -12,8 +13,14 @@ pub struct Change {
     pub detail: String,
 }
 
-/// What the user changed, in the order the screen shows it.
-pub fn changes(before: &Settings, after: &Settings) -> Vec<Change> {
+/// What the user changed, in the order the screen shows it. `c` is the opened collector, whose own
+/// definitions say which arguments are secret.
+pub fn changes(
+    before: &Settings,
+    after: &Settings,
+    c: &CollectorConfig,
+    cat: &Catalog,
+) -> Vec<Change> {
     let mut out = Vec::new();
     let mut add = |label: &str, detail: String| {
         out.push(Change {
@@ -126,17 +133,24 @@ pub fn changes(before: &Settings, after: &Settings) -> Vec<Change> {
         let was = was.filter(|_| before.collects(artifact)).unwrap_or(&empty);
         let now = after.args.get(artifact).unwrap_or(&empty);
         let names: BTreeSet<&String> = was.keys().chain(now.keys()).collect();
+        if was == now {
+            continue;
+        }
+        let def = definition(artifact, c, cat);
         for name in names {
             let (old, new) = (was.get(name), now.get(name));
             if old == new {
                 continue;
             }
-            let detail = if is_secret(artifact, name) {
-                let value = |v: Option<&String>| v.map_or("", String::as_str).to_owned();
-                match secret_change(&value(old), &value(new)) {
-                    Some(what) => what.into(),
-                    None => continue,
-                }
+            let params = def.iter().flat_map(|def| &def.params);
+            let params: Vec<_> = params.filter(|p| p.name == **name).collect();
+            // What nothing is known about can be a credential too.
+            let detail = if params.is_empty() || params.iter().any(|p| p.is_sensitive()) {
+                let default = params.first().map_or("", |p| &p.default);
+                let value = |v: Option<&String>| v.map_or(default, String::as_str).to_owned();
+                // Even storing what was the default already is something a save writes.
+                let what = secret_change(&value(old), &value(new));
+                what.unwrap_or("changed").into()
             } else {
                 match (old, new) {
                     (Some(old), Some(new)) => from_to(old, new),
@@ -207,40 +221,6 @@ fn secret_change(before: &str, after: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether an argument's value must be kept out of summaries. The arguments of an artifact the
-/// catalog does not know are all treated so, since their types cannot be seen from here.
-fn is_secret(artifact: &str, name: &str) -> bool {
-    is_secret_name(name)
-        || Catalog::builtin()
-            .resolve(split_source(artifact).0)
-            .is_none_or(|def| {
-                def.params
-                    .iter()
-                    .any(|p| p.name == name && p.kind == "redacted")
-            })
-}
-
-/// Whether an argument of this name is likely to hold a credential.
-pub(super) fn is_secret_name(name: &str) -> bool {
-    const NAMES: [&str; 8] = [
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "credential",
-        "apikey",
-        "accesskey",
-        "privatekey",
-    ];
-    // `access_key`, `Access-Key` and `Access Key` are all `accesskey`.
-    let plain: String = name
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect::<String>()
-        .to_lowercase();
-    NAMES.iter().any(|n| plain.contains(n))
-}
-
 fn list_change(before: &[String], after: &[String]) -> Option<String> {
     let missing_from = |these: &[String], those: &[String]| {
         those
@@ -263,12 +243,22 @@ fn list_change(before: &[String], after: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Secret;
-    use super::super::fixtures::{arg, settings};
+    use super::super::{Control, Secret, definition};
+    use serde_json::json;
+
+    use super::super::fixtures::{arg, cat, read, settings, upgraded};
     use super::*;
 
     fn details(before: &Settings, after: &Settings) -> Vec<(String, String)> {
-        changes(before, after)
+        details_in(&upgraded(), before, after)
+    }
+
+    fn details_in(
+        c: &CollectorConfig,
+        before: &Settings,
+        after: &Settings,
+    ) -> Vec<(String, String)> {
+        changes(before, after, c, cat())
             .into_iter()
             .map(|c| (c.label, c.detail))
             .collect()
@@ -291,7 +281,7 @@ mod tests {
         assert_eq!(Secret::from("hunter2").expose(), "hunter2");
         let mut shown = format!("{after:?} {:?}", after.validate());
         for (from, to) in [(&before, &after), (&after, &before), (&after, &after)] {
-            for change in changes(from, to) {
+            for change in changes(from, to, &upgraded(), cat()) {
                 shown += &format!("{} {}\n", change.label, change.detail);
             }
         }
@@ -326,7 +316,7 @@ mod tests {
     #[test]
     fn changes_describe_each_edit() {
         let before = settings(|_| {});
-        assert!(changes(&before, &before).is_empty());
+        assert!(changes(&before, &before, &upgraded(), cat()).is_empty());
         let after = settings(|s| {
             s.output_folder = r"D:\Out".into();
             s.temp_folder = r"E:\T".into();
@@ -373,6 +363,65 @@ mod tests {
             [("KAPE triage".to_owned(), "removed".to_owned())]
         );
         assert!(details(&without, &before).contains(&("KAPE triage".into(), "added".into())));
+    }
+
+    /// The editor and the summary follow the same definition: the collector's own.
+    #[test]
+    fn the_collectors_own_definition_says_what_is_secret() {
+        const NAME: &str = "Windows.System.Pslist";
+        let mut c = upgraded();
+        let kinds = [
+            ("ProcessRegex", "redacted"),
+            ("Upper", "REDACTED"),
+            ("Tucked", "hidden"),
+            ("DbPassword", ""),
+            ("SecretTable", "csv"),
+            ("Plain", ""),
+        ];
+        let params: Vec<_> = kinds
+            .iter()
+            .map(|(name, kind)| json!({"name": name, "type": kind}))
+            .collect();
+        c.put_definition(json!({"name": NAME, "parameters": params}));
+        let before = read(&c);
+        for artifact in [NAME.to_owned(), format!("{NAME}/Part")] {
+            let mut before = before.clone();
+            before.artifacts.push(artifact.clone());
+            let def = definition(&artifact, &c, cat()).unwrap();
+            for (i, (name, _)) in kinds.into_iter().enumerate() {
+                let mut after = before.clone();
+                arg(&mut after, &artifact, name, "hunter2");
+                let shown = name == "Plain";
+                assert_eq!(def.params[i].control() == Control::Hidden, !shown, "{name}");
+                let detail = if shown { "set to hunter2" } else { "set" };
+                assert_eq!(
+                    details_in(&c, &before, &after),
+                    [(format!("{artifact}: {name}"), detail.to_owned())]
+                );
+            }
+            // Nothing is known about this one.
+            let mut after = before.clone();
+            arg(&mut after, &artifact, "Gone", "hunter2");
+            let found = details_in(&c, &before, &after);
+            assert_eq!(found[0].1, "set", "{artifact}");
+        }
+    }
+
+    #[test]
+    fn a_secret_default_counts_as_a_value() {
+        const NAME: &str = "Custom.Theirs";
+        let mut c = upgraded();
+        c.put_definition(json!({"name": NAME, "parameters": [
+            {"name": "Key", "type": "hidden", "default": "hunter2"},
+        ]}));
+        let mut before = read(&c);
+        before.artifacts.push(NAME.into());
+        for (value, what) in [("", "removed"), ("hunter3", "changed")] {
+            let mut after = before.clone();
+            arg(&mut after, NAME, "Key", value);
+            let line = |what: &str| [(format!("{NAME}: Key"), what.to_owned())];
+            assert_eq!(details_in(&c, &before, &after), line(what));
+        }
     }
 
     #[test]

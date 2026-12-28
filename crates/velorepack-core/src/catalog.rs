@@ -3,6 +3,7 @@
 //! not parse is a build mistake, so loading it panics.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::OnceLock;
 
 use serde::Deserialize;
@@ -15,7 +16,8 @@ pub const TRIAGE: &str = "Windows.Triage.Targets";
 pub const EXTRA_PATHS_NAME: &str = "Custom.VeloRepack.ExtraPaths";
 
 /// One parameter of an artifact. `kind` is Velociraptor's type name; empty means plain text.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+/// `Debug` shows only the name and type: a collector's own definition can hold a credential.
+#[derive(Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ParamDef {
     pub name: String,
@@ -26,8 +28,18 @@ pub struct ParamDef {
     pub choices: Vec<String>,
 }
 
-/// A client artifact. `tools` names what it needs downloaded before it can run.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+impl fmt::Debug for ParamDef {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("ParamDef")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A client artifact. `tools` names what it needs downloaded before it can run. `Debug` shows
+/// only names and types, as for `ParamDef`.
+#[derive(Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ArtifactDef {
     pub name: String,
@@ -36,6 +48,15 @@ pub struct ArtifactDef {
     #[serde(alias = "parameters")]
     pub params: Vec<ParamDef>,
     pub tools: Vec<String>,
+}
+
+impl fmt::Debug for ArtifactDef {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("ArtifactDef")
+            .field("name", &self.name)
+            .field("params", &self.params)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ArtifactDef {
