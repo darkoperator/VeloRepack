@@ -62,7 +62,10 @@ pub enum Error {
     #[error("Windows does not say where to keep app data: LOCALAPPDATA is not set.")]
     NoAppData,
     /// Holds the exit code only: the output may contain passwords.
-    #[error("Velociraptor could not read the collector's settings (exit code {0}).")]
+    #[error(
+        "Nothing was saved, because Velociraptor itself could not read the new collector (exit \
+         code {0})."
+    )]
     ShowConfigFailed(i32),
     #[error("Velociraptor took too long to read the collector's settings.")]
     ShowConfigTimeout,

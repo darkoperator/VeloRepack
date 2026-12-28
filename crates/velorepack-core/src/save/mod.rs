@@ -2,6 +2,7 @@
 //! our reader and the official exe have both read the intended settings back from it.
 
 mod guard;
+mod temp;
 
 #[cfg(test)]
 mod tests;
@@ -9,21 +10,20 @@ mod tests;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use tempfile::TempPath;
 
 use crate::Error;
-use crate::base::{BaseExe, BaseStore, FILE_SHARE_READ, hex};
+use crate::base::{BaseExe, BaseStore, hex};
 use crate::catalog::Catalog;
 use crate::config::{CollectorConfig, semantically_equal};
 use crate::container::{Slot, compress, find_slot, read_block, write_block};
 use crate::settings::{Field, Settings};
 use crate::upgrade::{Note, Severity, open_path};
+use temp::Temp;
 
 pub struct SaveRequest<'a> {
     /// The settings as opened and upgraded, without the user's edits.
@@ -110,9 +110,17 @@ pub fn save(
     let store = store.as_ref().map(BaseStore::dir);
     guard::check_destination(&dest, req.source, base, store)?;
 
-    let (file, temp) = create_temp(&dest)?;
+    let folder = dest.parent().unwrap_or(&dest);
+    temp::remove_leftovers(folder, &[req.source, &dest]);
+    let Temp {
+        writer,
+        in_use,
+        path: temp,
+    } = temp::create(folder).map_err(|e| explain(e, &dest))?;
     let attempt = || {
-        write_flushed(file, &output).map_err(|e| explain(e, &dest))?;
+        // Closed on every way out, before the file is deleted if the save fails.
+        let _in_use = in_use;
+        write_flushed(writer, &output).map_err(|e| explain(e, &dest))?;
         verify(&temp, &dest, &output, base, slot, &intended, verifier)?;
         patiently(|| fs::rename(&temp, &dest)).map_err(|e| match e.kind() {
             // Windows says this instead of a sharing violation if `dest` is in use.
@@ -221,24 +229,6 @@ fn field_name(field: Field) -> String {
         Field::Limits => "limits and format",
     }
     .into()
-}
-
-/// A new file next to `dest`, deleted on drop. Its name does not end in `.exe`, so that nobody
-/// starts it before it is complete.
-fn create_temp(dest: &Path) -> Result<(File, TempPath), Error> {
-    let folder = dest.parent().unwrap_or(dest);
-    let temp = tempfile::Builder::new()
-        .prefix("velorepack-")
-        .suffix(".partial")
-        .make_in(folder, |path| {
-            File::options()
-                .write(true)
-                .create_new(true)
-                .share_mode(FILE_SHARE_READ)
-                .open(path)
-        })
-        .map_err(|e| explain(e, dest))?;
-    Ok(temp.into_parts())
 }
 
 fn write_flushed(mut file: File, bytes: &[u8]) -> io::Result<()> {

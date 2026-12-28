@@ -47,7 +47,7 @@ pub(super) fn check_destination(
 }
 
 /// Whether both paths lead to one file or folder. False if either does not exist.
-fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+pub(super) fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
     let (a, b) = match (Identity::of(a), Identity::of(b)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) if e.kind() == ErrorKind::NotFound => return Ok(false),

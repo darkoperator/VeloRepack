@@ -612,3 +612,178 @@ fn suggested_names() {
         assert_eq!(name, expected, "{source}");
     }
 }
+
+/// A name of the form that `temp::create` gives.
+const UNFINISHED: &str = "velorepack-unfinished-aB3dE6.partial";
+
+/// A case whose base starts like a real exe, as only such files are taken for leftovers.
+fn exe_case() -> Case {
+    let mut case = Case::new();
+    case.base.splice(..0, *b"MZ");
+    case
+}
+
+fn names(case: &Case) -> Vec<String> {
+    case.output().into_iter().map(|(name, _)| name).collect()
+}
+
+#[test]
+fn leftovers_of_a_killed_save_are_removed() {
+    let case = exe_case();
+    let leftover = case.dest.with_file_name(UNFINISHED);
+    // Killed when done, midway, after one byte and before the first.
+    for len in [case.base.len(), 5000, 2, 1, 0] {
+        fs::write(&leftover, &case.base[..len]).unwrap();
+        case.save();
+        assert_eq!(names(&case), ["new.exe"], "{len}");
+    }
+
+    // Also if the save then fails.
+    fs::write(&leftover, &case.base).unwrap();
+    case.save_with(&Fake(wrong)).expect_err("saved");
+    assert_eq!(names(&case), ["new.exe"]);
+}
+
+#[test]
+fn the_names_of_unfinished_files_are_recognised() {
+    let case = exe_case();
+    let name = RefCell::new(PathBuf::new());
+    case.save_with(&Fake(|path: &Path| {
+        *name.borrow_mut() = path.to_owned();
+        honest(path)
+    }))
+    .unwrap_or_else(|e| panic!("{e}"));
+    // What a save killed at that moment would have left.
+    fs::write(&*name.borrow(), &case.base).unwrap();
+    case.save();
+    assert_eq!(names(&case), ["new.exe"]);
+}
+
+#[test]
+fn files_that_may_not_be_leftovers_are_kept() {
+    let case = exe_case();
+    let out = case.dest.parent().unwrap();
+    let mut kept = Vec::new();
+    for name in [
+        "velorepack-unfinished-aB3dE.partial",
+        "velorepack-unfinished-aB3dE67.partial",
+        "velorepack-unfinished-aB3-E6.partial",
+        "velorepack-unfinished-aB3dE6.partial.exe",
+        "velorepack-unfinished-aB3dE6",
+        "my velorepack-unfinished-aB3dE6.partial",
+        "velorepack-aB3dE6.partial",
+    ] {
+        fs::write(out.join(name), &case.base).unwrap();
+        kept.push(name);
+    }
+    // The right name, but not the content.
+    for (name, content) in [
+        ("velorepack-unfinished-text01.partial", "Meeting notes"),
+        ("velorepack-unfinished-text02.partial", "Z"),
+    ] {
+        fs::write(out.join(name), content).unwrap();
+        kept.push(name);
+    }
+    for name in &kept {
+        assert!(out.join(name).exists());
+    }
+
+    // Folders and links, in a folder of their own because `output` reads files only.
+    let case_dest = case.dir.path().join("links").join("new.exe");
+    let links = case_dest.parent().unwrap();
+    let target = case.dir.path().join("target");
+    fs::create_dir_all(links.join("velorepack-unfinished-folder.partial")).unwrap();
+    fs::create_dir(&target).unwrap();
+    let inside = target.join(UNFINISHED);
+    fs::write(&inside, &case.base).unwrap();
+    junction(&links.join("velorepack-unfinished-link01.partial"), &target);
+    // Needs developer mode or administrator rights.
+    let _ = std::os::windows::fs::symlink_file(
+        &inside,
+        links.join("velorepack-unfinished-link02.partial"),
+    );
+    let before = fs::read_dir(links).unwrap().count();
+
+    case.save();
+    for name in &kept {
+        assert!(out.join(name).exists(), "{name}");
+    }
+    let mut case = case;
+    case.dest = case_dest.clone();
+    case.save();
+    assert_eq!(fs::read_dir(links).unwrap().count(), before + 1);
+    assert!(inside.exists());
+}
+
+/// A user may open a leftover to rescue it, or save over one.
+#[test]
+fn the_opened_file_and_the_dest_are_never_leftovers() {
+    let mut case = exe_case();
+    let folder = case.dest.parent().unwrap().to_owned();
+    let opened = folder.join(UNFINISHED);
+    fs::copy(&case.source, &opened).unwrap();
+    case.source = opened;
+    case.dest = folder.join("velorepack-unfinished-dest01.partial");
+    fs::write(&case.dest, b"MZ old").unwrap();
+    // `refusal` checks that both are as they were.
+    let error = case.refusal(&Fake(wrong));
+    assert!(matches!(error, Error::Mismatch(_)));
+}
+
+#[test]
+fn a_leftover_that_cannot_be_deleted_does_not_matter() {
+    let case = exe_case();
+    let leftover = case.dest.with_file_name(UNFINISHED);
+    fs::write(&leftover, &case.base).unwrap();
+    let _open = File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&leftover)
+        .unwrap();
+    case.save();
+    assert!(leftover.exists());
+}
+
+#[test]
+fn a_running_save_keeps_its_unfinished_file() {
+    let case = exe_case();
+    let mut other = exe_case();
+    other.dest = case.dest.with_file_name("other.exe");
+    // The whole second save happens while the first one is being verified.
+    case.save_with(&Fake(|path: &Path| {
+        other.save();
+        assert!(path.exists());
+        honest(path)
+    }))
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(names(&case), ["new.exe", "other.exe"]);
+}
+
+#[test]
+fn simultaneous_saves_to_one_folder_both_succeed() {
+    let case = exe_case();
+    let mut other = exe_case();
+    other.dest = case.dest.with_file_name("other.exe");
+    std::thread::scope(|scope| {
+        for case in [&case, &other] {
+            scope.spawn(move || {
+                for _ in 0..10 {
+                    case.save();
+                }
+            });
+        }
+    });
+    assert_eq!(names(&case), ["new.exe", "other.exe"]);
+}
+
+#[test]
+fn a_collector_velociraptor_cannot_read_is_explained() {
+    let case = Case::new();
+    let error = case.refusal(&Fake(|_: &Path| Err(Error::ShowConfigFailed(1))));
+    let text = error.to_string();
+    assert!(text.contains("Nothing was saved"), "{text}");
+    assert!(
+        text.contains("Velociraptor itself could not read the new collector"),
+        "{text}"
+    );
+}
