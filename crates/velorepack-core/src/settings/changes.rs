@@ -205,19 +205,23 @@ fn secret_change(before: &str, after: &str) -> Option<&'static str> {
 /// Whether an argument's value must be kept out of summaries. The arguments of an artifact the
 /// catalog does not know are all treated so, since their types cannot be seen from here.
 fn is_secret(artifact: &str, name: &str) -> bool {
-    const NAMES: [&str; 9] = [
+    const NAMES: [&str; 8] = [
         "password",
         "passwd",
         "secret",
         "token",
         "credential",
         "apikey",
-        "api_key",
         "accesskey",
         "privatekey",
     ];
-    let lower = name.to_ascii_lowercase();
-    if NAMES.iter().any(|n| lower.contains(n)) {
+    // `access_key`, `Access-Key` and `Access Key` are all `accesskey`.
+    let plain: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect::<String>()
+        .to_lowercase();
+    if NAMES.iter().any(|n| plain.contains(n)) {
         return true;
     }
     Catalog::builtin().resolve(artifact).is_none_or(|def| {
@@ -356,5 +360,25 @@ mod tests {
             [("KAPE triage".to_owned(), "removed".to_owned())]
         );
         assert!(details(&without, &before).contains(&("KAPE triage".into(), "added".into())));
+    }
+
+    #[test]
+    fn credential_names_are_masked_whatever_their_separators() {
+        let token = "Windows.System.Pslist";
+        for name in [
+            "access_key",
+            "private-key",
+            "Api Key",
+            "SecretKey",
+            "Access.Key",
+            "PASS_WORD",
+        ] {
+            let with = |value: &str| settings(|s| arg(s, token, name, value));
+            let none = settings(|_| {});
+            let line = |what: &str| [(format!("{token}: {name}"), what.to_owned())];
+            assert_eq!(details(&none, &with("hunter2")), line("set"));
+            assert_eq!(details(&with("hunter2"), &with("hunter3")), line("changed"));
+            assert_eq!(details(&with("hunter2"), &none), line("removed"));
+        }
     }
 }

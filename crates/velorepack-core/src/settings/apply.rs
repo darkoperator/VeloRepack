@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
+use super::read::definition_default;
 use super::validate::{certificate_blocks, has_private_key};
 use super::{
-    FilePolicy, HELD, Limits, Protection, SCHEME, SCHEME_ARGS, Settings, Triage, list_text,
-    normalise_extra_path,
+    FilePolicy, HELD, HIGH_LEVEL, Limits, Protection, SCHEME, SCHEME_ARGS, Settings, Triage,
+    list_text, normalise_extra_path, string_list,
 };
 use crate::catalog::{Catalog, EXTRA_PATHS_NAME as EXTRA, TRIAGE, extra_paths_definition};
 use crate::config::{CollectorConfig, decoded};
@@ -24,7 +25,7 @@ impl Settings {
             write_protection(&self.protection, c);
         }
         self.apply_artifacts(&old, c, cat);
-        self.apply_args(&old, c);
+        self.apply_args(&old, c, cat);
         self.apply_limits(&old.limits, c);
     }
 
@@ -92,7 +93,7 @@ impl Settings {
         }
     }
 
-    fn apply_args(&self, old: &Settings, c: &mut CollectorConfig) {
+    fn apply_args(&self, old: &Settings, c: &mut CollectorConfig, cat: &Catalog) {
         let mut all = c.artifact_args();
 
         for artifact in old.args.keys().chain(self.args.keys()) {
@@ -139,6 +140,18 @@ impl Settings {
                 }
             }
             (None, None) => {}
+        }
+
+        // Leaving the argument out would bring a non-empty default back into effect.
+        let named = self
+            .args
+            .get(TRIAGE)
+            .is_some_and(|a| a.contains_key(HIGH_LEVEL));
+        if self.triage.is_some()
+            && !named
+            && !string_list(&definition_default(c, cat, HIGH_LEVEL)).is_empty()
+        {
+            object_entry(&mut all, TRIAGE).insert(HIGH_LEVEL.into(), "[]".into());
         }
 
         if self.extra_paths != old.extra_paths {

@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{
-    FilePolicy, HELD, Limits, Protection, SCHEME, SCHEME_ARGS, Settings, Triage, string_list,
+    FilePolicy, HELD, HIGH_LEVEL, Limits, Protection, SCHEME, SCHEME_ARGS, Settings, Triage,
+    string_list,
 };
 use crate::catalog::{Catalog, EXTRA_PATHS_NAME as EXTRA, TRIAGE};
 use crate::config::{CollectorConfig, decoded};
@@ -47,6 +48,16 @@ impl Settings {
             // An entry that only held what `triage` now does is not listed.
             if !kept.is_empty() || all.is_empty() {
                 args.insert(artifact.clone(), kept);
+            }
+        }
+
+        if triage.is_some() {
+            let stored = all_args.get(TRIAGE).and_then(|a| a.get(HIGH_LEVEL));
+            let default = definition_default(c, cat, HIGH_LEVEL);
+            if stored.is_none() && !string_list(&default).is_empty() {
+                args.entry(TRIAGE.to_owned())
+                    .or_default()
+                    .insert(HIGH_LEVEL.into(), default);
             }
         }
 
@@ -104,19 +115,22 @@ fn read_protection(c: &CollectorConfig) -> Protection {
     }
 }
 
+/// The default of a triage parameter in the embedded definition, or else the shipped one.
+pub(super) fn definition_default(c: &CollectorConfig, cat: &Catalog, name: &str) -> String {
+    let definition = c.definition(TRIAGE).unwrap_or(cat.triage());
+    let parameters = definition.get("parameters").and_then(Value::as_array);
+    let parameter = parameters
+        .into_iter()
+        .flatten()
+        .find(|p| p.get("name").and_then(Value::as_str) == Some(name));
+    text(parameter.and_then(|p| p.get("default")))
+}
+
 /// Arguments that are absent take the default of the embedded definition, or the shipped one.
 fn read_triage(c: &CollectorConfig, cat: &Catalog, args: Option<&Value>) -> Triage {
-    let value = |name: &str| {
-        if let Some(value) = args.and_then(|a| a.get(name)) {
-            return text(Some(value));
-        }
-        let definition = c.definition(TRIAGE).unwrap_or(cat.triage());
-        let parameters = definition.get("parameters").and_then(Value::as_array);
-        let parameter = parameters
-            .into_iter()
-            .flatten()
-            .find(|p| p.get("name").and_then(Value::as_str) == Some(name));
-        text(parameter.and_then(|p| p.get("default")))
+    let value = |name: &str| match args.and_then(|a| a.get(name)) {
+        Some(value) => text(Some(value)),
+        None => definition_default(c, cat, name),
     };
     // VQL matches the policy as a case-blind pattern, and treats an empty one as the default.
     let policy = value("CollectionPolicy").to_ascii_lowercase();

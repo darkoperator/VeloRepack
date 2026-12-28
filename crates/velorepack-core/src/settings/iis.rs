@@ -1,14 +1,12 @@
 //! IIS log collection, which more than one triage target brings in.
 
-use super::{FilePolicy, IisState, Settings, Triage, list_text, string_list};
+use super::{FilePolicy, HIGH_LEVEL, IisState, Settings, Triage, list_text, string_list};
 use crate::catalog::{Catalog, TRIAGE};
 
 const IIS: &str = "IISLogFiles";
 /// The targets whose rules include all of `IISLogFiles`; a test checks this against the
 /// shipped definition.
 const IIS_INCLUDERS: [&str; 2] = ["ServerTriage", "WebServers"];
-/// The triage parameter naming meta-targets, collected together with `Targets`.
-const HIGH_LEVEL: &str = "HighLevelTargets";
 
 impl Settings {
     /// Turns IIS log collection on or off, adding triage if turning it on needs it and removing
@@ -76,8 +74,9 @@ mod tests {
 
     use serde_json::json;
 
-    use super::super::fixtures::{arg, cat, settings};
+    use super::super::fixtures::{arg, cat, read, settings, upgraded};
     use super::*;
+    use crate::config::CollectorConfig;
 
     #[test]
     fn iis_states() {
@@ -231,5 +230,117 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert_eq!(includers, IIS_INCLUDERS);
+    }
+
+    /// Triage with no `Targets`, whose definition defaults the high-level targets to `default`.
+    fn defaulted(default: serde_json::Value) -> CollectorConfig {
+        let mut c = upgraded();
+        let mut definition = cat().triage().clone();
+        for p in definition["parameters"].as_array_mut().unwrap() {
+            if p["name"] == HIGH_LEVEL {
+                p["default"] = default.clone();
+            }
+        }
+        c.put_definition(definition);
+        let mut args = c.artifact_args();
+        args[TRIAGE]["Targets"] = json!("[]");
+        c.set_artifact_args(&args);
+        c
+    }
+
+    fn stored(c: &CollectorConfig) -> Option<serde_json::Value> {
+        c.artifact_args().get(TRIAGE)?.get(HIGH_LEVEL).cloned()
+    }
+
+    #[test]
+    fn defaulted_high_level_targets_are_in_effect() {
+        for default in [json!(r#"["ServerTriage"]"#), json!(["ServerTriage"])] {
+            let mut s = read(&defaulted(default));
+            assert_eq!(s.iis(), IisState::IncludedBy("ServerTriage"));
+            assert!(
+                s.validate().iter().all(|p| !p.blocking),
+                "{:?}",
+                s.validate()
+            );
+            s.set_iis(false, cat());
+            assert!(s.triage.is_some());
+            assert_eq!(s.iis(), IisState::IncludedBy("ServerTriage"));
+        }
+    }
+
+    #[test]
+    fn an_untouched_default_stays_out_of_storage() {
+        let before = defaulted(json!(r#"["ServerTriage"]"#));
+        let mut c = before.clone();
+        let mut s = read(&c);
+        s.apply(&mut c, cat());
+        assert!(c == before);
+
+        s.output_folder = r"D:\Out".into();
+        s.triage.as_mut().unwrap().drives = vec!["E:".into()];
+        arg(&mut s, TRIAGE, "MaxFileSize", "10");
+        s.apply(&mut c, cat());
+        assert_eq!(c.artifact_args()[TRIAGE]["MaxFileSize"], "10");
+        assert_eq!(stored(&c), None);
+    }
+
+    #[test]
+    fn cleared_high_level_targets_are_written_as_an_empty_list() {
+        let clear: [fn(&mut Settings); 3] = [
+            |s| arg(s, TRIAGE, HIGH_LEVEL, "[]"),
+            |s| {
+                s.args.get_mut(TRIAGE).unwrap().remove(HIGH_LEVEL);
+            },
+            |s| {
+                s.args.remove(TRIAGE);
+            },
+        ];
+        // Whether the collector left the argument to the default or stored it.
+        for explicit in [false, true] {
+            for clear in clear {
+                let mut c = defaulted(json!(r#"["ServerTriage"]"#));
+                if explicit {
+                    let mut args = c.artifact_args();
+                    args[TRIAGE][HIGH_LEVEL] = json!(r#"["WebServers"]"#);
+                    c.set_artifact_args(&args);
+                }
+                let mut s = read(&c);
+                clear(&mut s);
+                s.apply(&mut c, cat());
+                assert_eq!(stored(&c), Some(json!("[]")));
+                assert_eq!(read(&c).iis(), IisState::Off);
+            }
+        }
+    }
+
+    #[test]
+    fn turning_off_a_defaulted_iis_target_is_stored() {
+        let mut c = defaulted(json!(r#"["IISLogFiles","_Live"]"#));
+        let mut s = read(&c);
+        assert_eq!(s.iis(), IisState::On);
+        s.set_iis(false, cat());
+        s.apply(&mut c, cat());
+        assert_eq!(stored(&c), Some(json!(r#"["_Live"]"#)));
+        assert_eq!(read(&c).iis(), IisState::Off);
+    }
+
+    #[test]
+    fn newly_added_triage_does_not_pick_up_a_leftover_default() {
+        let mut c = defaulted(json!(r#"["ServerTriage"]"#));
+        let mut artifacts = c.artifacts();
+        artifacts.retain(|a| a != TRIAGE);
+        c.set_artifacts(&artifacts);
+        let mut s = read(&c);
+        s.set_iis(true, cat());
+        s.apply(&mut c, cat());
+        assert_eq!(stored(&c), Some(json!("[]")));
+        assert_eq!(read(&c).iis(), IisState::On);
+    }
+
+    #[test]
+    fn the_shipped_default_adds_no_targets() {
+        let s = read(&upgraded());
+        assert!(!s.args.contains_key(TRIAGE));
+        assert_eq!(s.iis(), IisState::Off);
     }
 }
