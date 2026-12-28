@@ -40,7 +40,7 @@ const EXE_NAME: &str = "velociraptor-v0.77.6-windows-amd64.exe";
 const TEMP_PREFIX: &str = "partial-";
 const TEMP_SUFFIX: &str = ".tmp";
 /// Win32 `FILE_SHARE_READ`: others may read the open file, not write, rename or delete it.
-const FILE_SHARE_READ: u32 = 1;
+pub(crate) const FILE_SHARE_READ: u32 = 1;
 /// Unused temp files older than this were left by a run that crashed.
 const LEFTOVER_AGE: Duration = Duration::from_secs(60 * 60);
 
@@ -78,6 +78,10 @@ impl BaseStore {
 
     pub fn at(dir: PathBuf) -> Self {
         Self { dir }
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// The stored exe, or `None` if there is none yet. Rehashes the file.
@@ -284,7 +288,7 @@ fn move_into_place(mut temp: TempPath, target: &Path) -> io::Result<()> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

@@ -288,7 +288,7 @@ pub(crate) mod tests {
     const MARKER_LINE: &[u8] = b"###<Begin Embedded Config>\n";
 
     /// An unpacked base exe in miniature: `filler` bytes of slot in 64-byte lines.
-    fn fake_base(filler: usize) -> Vec<u8> {
+    pub(crate) fn fake_base(filler: usize) -> Vec<u8> {
         let mut exe = b"JUNK".to_vec();
         exe.extend_from_slice(MARKER_LINE);
         exe.extend((0..filler).map(|i| if i % 64 == 63 { b'\n' } else { b'#' }));
@@ -297,7 +297,7 @@ pub(crate) mod tests {
     }
 
     /// Bytes that zlib cannot shrink (xorshift).
-    fn noise(len: usize) -> Vec<u8> {
+    pub(crate) fn noise(len: usize) -> Vec<u8> {
         let mut x = 0x2545_f491_4f6c_dd1d_u64;
         (0..len)
             .map(|_| {

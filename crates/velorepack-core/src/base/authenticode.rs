@@ -1,4 +1,4 @@
-//! Authenticode checking through WinVerifyTrust. The only unsafe code in the crate.
+//! Authenticode checking through WinVerifyTrust.
 
 use std::fs::File;
 use std::os::windows::ffi::OsStrExt;

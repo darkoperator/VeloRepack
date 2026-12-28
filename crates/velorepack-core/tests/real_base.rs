@@ -1,12 +1,19 @@
 //! Checks against the real v0.77.6 exe. It is only ever run with explicit arguments.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use velorepack_core::catalog::extra_paths_definition;
+use velorepack_core::base::{BaseExe, BaseStore};
+use velorepack_core::catalog::{Catalog, extra_paths_definition};
+use velorepack_core::config::CollectorConfig;
+use velorepack_core::save::{SaveRequest, Saved, estimate, save};
+use velorepack_core::settings::{Protection, Settings};
+use velorepack_core::upgrade::{Opened, open_path};
 
 const BASE_SHA256: &str = "7b7e345f920fdb5cce6929f65be94e581d292d6f9d834d9c65b9cacbad732863";
 
@@ -93,4 +100,168 @@ fn extra_paths_collects_exactly_what_was_typed() {
         assert!(holds(marker), "{marker} missing from {names:?}\n{log}");
     }
     assert!(!holds("marker-unlisted"), "{names:?}");
+}
+
+/// The opened sample, the official exe and a folder to save in, which is deleted at the end.
+struct Sample {
+    dir: tempfile::TempDir,
+    base: BaseExe,
+    source: PathBuf,
+    opened: Opened,
+}
+
+impl Sample {
+    fn open() -> Self {
+        let source =
+            PathBuf::from(std::env::var_os("VELOREPACK_SAMPLE").expect("VELOREPACK_SAMPLE"));
+        let dir = tempfile::tempdir().unwrap();
+        let base = BaseStore::at(dir.path().join("base"))
+            .import(&base_exe())
+            .unwrap();
+        let opened = open_path(&source, Catalog::builtin()).unwrap_or_else(|e| panic!("{e}"));
+        Self {
+            dir,
+            base,
+            source,
+            opened,
+        }
+    }
+
+    fn settings(&self) -> Settings {
+        Settings::read(&self.opened.config, Catalog::builtin())
+    }
+
+    /// Saves, checks that the opened file did not change, and returns the settings that the
+    /// official exe reads from the new one. The new one is never run.
+    fn save(&self, settings: &Settings) -> (Saved, CollectorConfig) {
+        let before = Sha256::digest(fs::read(&self.source).unwrap());
+        let bytes = self.base.bytes().unwrap();
+        let folder = self.dir.path().join("out");
+        fs::create_dir_all(&folder).unwrap();
+        let dest = folder.join("saved.exe");
+        let expected = estimate(&bytes, &self.opened.config, settings, Catalog::builtin());
+        let saved = save(
+            &bytes,
+            &self.base,
+            Catalog::builtin(),
+            SaveRequest {
+                config: &self.opened.config,
+                settings,
+                notes: &self.opened.notes,
+                acknowledged: &BTreeSet::new(),
+                source: &self.source,
+                dest: &dest,
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        println!("used {} of {} bytes", saved.used, saved.capacity);
+        assert_eq!((saved.used, saved.capacity), expected);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert!(before == Sha256::digest(fs::read(&self.source).unwrap()));
+        let readback = self.read(&dest);
+        (saved, readback)
+    }
+
+    fn read(&self, collector: &Path) -> CollectorConfig {
+        let text = self.base.show_config(collector).unwrap();
+        CollectorConfig::parse(&text).unwrap_or_else(|e| panic!("{e}"))
+    }
+}
+
+#[test]
+#[ignore = "needs VELOREPACK_BASE_EXE and VELOREPACK_SAMPLE"]
+fn sample_unmodified_fits() {
+    let sample = Sample::open();
+    let settings = sample.settings();
+    let (saved, readback) = sample.save(&settings);
+    assert!(saved.used * 100 < saved.capacity * 75);
+    assert!(Settings::read(&readback, Catalog::builtin()) == settings);
+}
+
+#[test]
+#[ignore = "needs VELOREPACK_BASE_EXE and VELOREPACK_SAMPLE"]
+fn sample_all_five_changes() {
+    const PASSWORD: &str = "p\"w, ü ";
+    let paths = [r"D:\Shares\Finance\**", r"E:\Logs, old\'x'\*.log"];
+    let sample = Sample::open();
+    let mut settings = sample.settings();
+    settings.temp_folder = r"E:\Temp".into();
+    settings.protection = Protection::Password(PASSWORD.into());
+    let triage = settings.triage.as_mut().unwrap();
+    triage.drives = ["C:", "D:", "E:"].map(String::from).into();
+    triage.targets.push("IISLogFiles".into());
+    settings.extra_paths = paths.map(String::from).into();
+
+    let (_, readback) = sample.save(&settings);
+    // The raw values, without the code that wrote them.
+    let argv = readback.argv();
+    let at = argv.iter().position(|a| a == "--tempdir").unwrap();
+    assert_eq!(argv[at + 1], r"E:\Temp");
+    assert_eq!(readback.param_text("encryption_scheme"), "Password");
+    let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let encryption = json(&readback.param_text("encryption_args"));
+    assert!(encryption["password"] == PASSWORD);
+    let args = readback.artifact_args();
+    let arg = |artifact: &str, name: &str| json(args[artifact][name].as_str().unwrap());
+    let triage = "Windows.Triage.Targets";
+    assert_eq!(arg(triage, "Devices"), json!(["C:", "D:", "E:"]));
+    let targets = arg(triage, "Targets");
+    assert!(targets.as_array().unwrap().contains(&json!("IISLogFiles")));
+    assert_eq!(arg("Custom.VeloRepack.ExtraPaths", "Paths"), json!(paths));
+    assert_eq!(readback.artifacts().len(), 18);
+    // And everything else.
+    assert!(Settings::read(&readback, Catalog::builtin()) == settings);
+}
+
+/// Velociraptor must hand these fields back as they are, or saving such a collector would be
+/// refused.
+#[test]
+#[ignore = "needs VELOREPACK_BASE_EXE and VELOREPACK_SAMPLE"]
+fn custom_artifact_fields_survive() {
+    const NAME: &str = "Custom.VeloRepack.Test";
+    const PER_SOURCE: &str = "Custom.VeloRepack.PerSource";
+    let fields = json!({
+        "precondition": "SELECT OS FROM info() WHERE OS = 'windows'",
+        "required_permissions": ["EXECVE", "FILESYSTEM_READ"],
+        "impersonate": "some-user",
+        "resources": {
+            "timeout": 600,
+            "ops_per_second": 50,
+            "cpu_limit": 20,
+            "iops_limit": 100,
+            "max_rows": 1_000_000,
+            "max_upload_bytes": 5_368_709_120_u64,
+        },
+    });
+    let mut definition = json!({
+        "name": NAME,
+        "type": "CLIENT",
+        "sources": [{"name": "One", "query": "SELECT * FROM info()\n"}],
+    });
+    for (field, value) in fields.as_object().unwrap() {
+        definition[field] = value.clone();
+    }
+    let mut sample = Sample::open();
+    sample.opened.config.put_definition(definition);
+    // In its own artifact: Velociraptor refuses one with a precondition at both levels.
+    let source_precondition = "SELECT OS FROM info()";
+    let source = json!({"precondition": source_precondition, "query": "SELECT 1 FROM scope()"});
+    sample
+        .opened
+        .config
+        .put_definition(json!({"name": PER_SOURCE, "sources": [source]}));
+    let mut names = sample.opened.config.artifacts();
+    names.extend([NAME.into(), PER_SOURCE.into()]);
+    sample.opened.config.set_artifacts(&names);
+
+    let (_, readback) = sample.save(&sample.settings());
+    let theirs = readback.definition(NAME).unwrap();
+    for (field, value) in fields.as_object().unwrap() {
+        assert_eq!(&theirs[field], value, "{field}");
+    }
+    let per_source = readback.definition(PER_SOURCE).unwrap();
+    assert_eq!(
+        per_source["sources"][0]["precondition"],
+        source_precondition
+    );
 }

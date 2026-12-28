@@ -4,8 +4,11 @@ pub mod base;
 pub mod catalog;
 pub mod config;
 pub mod container;
+pub mod save;
 pub mod settings;
 pub mod upgrade;
+
+use std::path::PathBuf;
 
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -63,6 +66,50 @@ pub enum Error {
     ShowConfigFailed(i32),
     #[error("Velociraptor took too long to read the collector's settings.")]
     ShowConfigTimeout,
+    /// Why the opened collector can only be viewed.
+    #[error("{0}")]
+    ViewOnly(String),
+    #[error("The opened collector can't be read any more: {0}")]
+    SourceUnreadable(std::io::Error),
+    /// Names the settings, never what they hold.
+    #[error("Correct these settings before saving: {}.", .0.join(", "))]
+    InvalidSettings(Vec<String>),
+    /// The texts of the notes that prevent saving.
+    #[error("This collector can't be saved. {}", .0.join(" "))]
+    Blocked(Vec<String>),
+    /// The texts of the notes that the user has not ticked.
+    #[error("Confirm these notes before saving: {}", .0.join(" "))]
+    NotAcknowledged(Vec<String>),
+    #[error("The new collector can't replace the one that was opened. Choose another name.")]
+    ReplacesSource,
+    #[error(
+        "The new collector can't replace the official Velociraptor exe or go in its folder. \
+         Choose another place."
+    )]
+    ReplacesBase,
+    /// Says where the difference is, never what either side holds.
+    #[error("The new collector was not saved, because checking it failed: {0}.")]
+    Mismatch(String),
+    #[error(
+        "{} was removed or blocked, most likely by antivirus software. Check its history, allow \
+         the file and save again.", .path.display()
+    )]
+    OutputRemoved { path: PathBuf },
+    #[error(
+        "{} can't be saved, because another program is using it or Windows denies access. Close \
+         the program or choose another name.", .path.display()
+    )]
+    OutputLocked { path: PathBuf },
+    #[error(
+        "{} was changed by another program right after it was saved. Don't use it. Save again.",
+        .path.display()
+    )]
+    ChangedAfterSave { path: PathBuf },
+    #[error(
+        "{cause} The unfinished file {} could not be deleted. It can contain passwords, so delete \
+         it yourself.", .path.display()
+    )]
+    Leftover { path: PathBuf, cause: Box<Error> },
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
