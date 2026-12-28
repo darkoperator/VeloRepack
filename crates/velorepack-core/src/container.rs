@@ -4,12 +4,17 @@ use std::io::{Cursor, Read, Write};
 
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use memchr::memmem;
+use object::LittleEndian as LE;
+use object::pe::{self, ImageNtHeaders32, ImageNtHeaders64};
+use object::read::pe::{ImageNtHeaders, PeFile, ResourceDirectory, SectionTable};
 
 use crate::Error;
 
 const MARKER: &[u8] = b"###<Begin Embedded Config>";
 /// Largest settings block we will inflate or write.
 const MAX_PLAIN: usize = 10 * 1024 * 1024;
+/// Stands in for the tool names when the inventory cannot be read in full.
+const UNREADABLE: &str = "(unreadable tool inventory)";
 
 /// Where the settings block sits in the exe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,18 +94,22 @@ pub fn write_block(base: &[u8], plain: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
+/// Reads the PE headers and the version resource. A file whose headers or
+/// resources do not fit inside it is rejected.
 pub fn exe_info(exe: &[u8]) -> Result<ExeInfo, Error> {
-    let machine = pe_machine(exe).ok_or(Error::Damaged("it is not a Windows executable"))?;
+    let parsed = match object::read::pe::optional_header_magic(exe) {
+        Ok(pe::IMAGE_NT_OPTIONAL_HDR32_MAGIC) => pe_facts::<ImageNtHeaders32>(exe),
+        _ => pe_facts::<ImageNtHeaders64>(exe),
+    };
+    let (machine, version) =
+        parsed.ok_or(Error::Damaged("it is not a complete Windows executable"))?;
     let arch = match machine {
         0x8664 => Arch::Amd64,
         0x014c => Arch::X86,
         0xaa64 => Arch::Arm64,
         other => Arch::Other(other),
     };
-    Ok(ExeInfo {
-        arch,
-        version: file_version(exe),
-    })
+    Ok(ExeInfo { arch, version })
 }
 
 /// Names of the third-party tools packed into the exe.
@@ -116,11 +125,20 @@ pub fn bundled_tools(exe: &[u8]) -> Vec<String> {
     };
     zip.by_index(index)
         .ok()
-        .and_then(|file| tool_names(file.take(MAX_PLAIN as u64)))
-        .unwrap_or_else(|| vec!["(unreadable tool inventory)".to_owned()])
+        .and_then(|mut file| {
+            // One byte past the limit, so that overflow is not mistaken for the end.
+            let mut csv = Vec::new();
+            (&mut file)
+                .take(MAX_PLAIN as u64 + 1)
+                .read_to_end(&mut csv)
+                .ok()?;
+            let complete = csv.len() <= MAX_PLAIN && csv.len() as u64 == file.size();
+            complete.then(|| tool_names(&csv)).flatten()
+        })
+        .unwrap_or_else(|| vec![UNREADABLE.to_owned()])
 }
 
-fn tool_names(csv: impl Read) -> Option<Vec<String>> {
+fn tool_names(csv: &[u8]) -> Option<Vec<String>> {
     let mut reader = csv::Reader::from_reader(csv);
     let column = reader
         .headers()
@@ -198,24 +216,66 @@ fn inflate(data: &[u8]) -> Result<(usize, Vec<u8>), Error> {
     }
 }
 
-/// The machine field of the PE header.
-fn pe_machine(exe: &[u8]) -> Option<u16> {
-    if !exe.starts_with(b"MZ") {
-        return None;
-    }
-    let pe = u32::from_le_bytes(*exe.get(0x3c..)?.first_chunk()?) as usize;
-    match exe.get(pe..)? {
-        [b'P', b'E', 0, 0, low, high, ..] => Some(u16::from_le_bytes([*low, *high])),
-        _ => None,
-    }
+type Version = (u16, u16, u16);
+
+/// The machine field and file version of a PE image with `Pe`-sized headers.
+fn pe_facts<Pe: ImageNtHeaders>(exe: &[u8]) -> Option<(u16, Option<Version>)> {
+    let file = PeFile::<Pe>::parse(exe).ok()?;
+    let machine = file.nt_headers().file_header().machine.get(LE).0;
+    let sections = file.section_table();
+    let version = match file
+        .data_directories()
+        .resource_directory(exe, &sections)
+        .ok()?
+    {
+        Some(resources) => match version_resource(exe, &sections, resources)? {
+            Some(info) => Some(file_version(info)?),
+            None => None,
+        },
+        None => None,
+    };
+    Some((machine, version))
 }
 
-/// The file version from the first VS_FIXEDFILEINFO structure.
-fn file_version(exe: &[u8]) -> Option<(u16, u16, u16)> {
+/// The data of the first RT_VERSION resource. The outer `None` means the
+/// resources are damaged, the inner one that there is no version resource.
+fn version_resource<'data>(
+    exe: &'data [u8],
+    sections: &SectionTable<'data>,
+    resources: ResourceDirectory<'data>,
+) -> Option<Option<&'data [u8]>> {
+    let root = resources.root().ok()?;
+    let Some(kind) = root
+        .entries
+        .iter()
+        .find(|entry| entry.name_or_id().id() == Some(pe::RT_VERSION))
+    else {
+        return Some(None);
+    };
+    // Below the type are a name level and a language level; take the first of each.
+    let names = kind.data(resources).ok()?.table()?;
+    let name = names.entries.first()?;
+    let languages = name.data(resources).ok()?.table()?;
+    let language = languages.entries.first()?;
+    let entry = language.data(resources).ok()?.data()?;
+    sections
+        .pe_data_at(exe, entry.offset_to_data.get(LE))
+        .and_then(|data| data.get(..entry.size.get(LE) as usize))
+        .map(Some)
+}
+
+/// The file version in the VS_FIXEDFILEINFO of a VS_VERSIONINFO structure.
+fn file_version(info: &[u8]) -> Option<Version> {
+    // Three words of lengths and type, the key "VS_VERSION_INFO\0" in UTF-16,
+    // then padding to four bytes.
+    const KEY: &[u8] = b"V\0S\0_\0V\0E\0R\0S\0I\0O\0N\0_\0I\0N\0F\0O\0\0\0";
     // dwSignature 0xFEEF04BD followed by dwStrucVersion 1.0.
     const HEADER: &[u8] = &[0xbd, 0x04, 0xef, 0xfe, 0x00, 0x00, 0x01, 0x00];
-    let at = memmem::find(exe, HEADER)? + HEADER.len();
-    let words: &[u8; 8] = exe[at..].first_chunk()?;
+    if info.get(6..6 + KEY.len())? != KEY {
+        return None;
+    }
+    let fixed = info.get(40..)?.strip_prefix(HEADER)?;
+    let words: &[u8; 8] = fixed.first_chunk()?;
     let word = |i: usize| u16::from_le_bytes([words[i], words[i + 1]]);
     // dwFileVersionMS is (major << 16 | minor); dwFileVersionLS starts with build.
     Some((word(2), word(0), word(6)))
@@ -258,17 +318,83 @@ mod tests {
         exe
     }
 
-    /// Smallest input `exe_info` accepts: DOS header, PE signature, machine, version.
-    fn fake_pe(machine: u16) -> Vec<u8> {
-        let mut exe = vec![0u8; 0x40];
-        exe[..2].copy_from_slice(b"MZ");
-        exe[0x3c] = 0x40;
-        exe.extend_from_slice(b"PE\0\0");
-        exe.extend_from_slice(&machine.to_le_bytes());
-        for word in [0xfeef_04bd_u32, 0x0001_0000, 0x0000_004d, 0x0006_0000] {
-            exe.extend_from_slice(&word.to_le_bytes());
+    /// File offset of the one section in `fake_pe`; the gap before it holds no headers.
+    const RSRC_AT: usize = 0x400;
+    const RSRC_RVA: u32 = 0x1000;
+
+    fn put(exe: &mut [u8], at: usize, bytes: &[u8]) {
+        exe[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn fixed_file_info() -> Vec<u8> {
+        [0xfeef_04bd_u32, 0x0001_0000, 0x0000_004d, 0x0006_0000]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .chain([0; 36])
+            .collect()
+    }
+
+    /// A `.rsrc` section holding one resource of type `kind`: a VS_VERSIONINFO for 0.77.6.
+    fn resources(kind: u32) -> Vec<u8> {
+        const SUBDIRECTORY: u32 = 0x8000_0000;
+        let mut rsrc = vec![0u8; 88];
+        // Three directory levels (type, name, language) of one entry each.
+        for (at, id, target) in [
+            (0, kind, SUBDIRECTORY | 24),
+            (24, 1, SUBDIRECTORY | 48),
+            (48, 0x409, 72),
+        ] {
+            put(&mut rsrc, at + 14, &1u16.to_le_bytes());
+            put(&mut rsrc, at + 16, &id.to_le_bytes());
+            put(&mut rsrc, at + 20, &target.to_le_bytes());
         }
+        put(&mut rsrc, 72, &(RSRC_RVA + 88).to_le_bytes());
+        put(&mut rsrc, 76, &92u32.to_le_bytes());
+        // wLength, wValueLength, wType, then the key padded to four bytes.
+        for word in [92u16, 52, 0] {
+            rsrc.extend(word.to_le_bytes());
+        }
+        rsrc.extend(
+            "VS_VERSION_INFO\0"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        rsrc.extend([0, 0]);
+        rsrc.extend(fixed_file_info());
+        rsrc
+    }
+
+    /// A minimal PE32+ (or PE32) image, with `rsrc` as its resource section.
+    fn pe_image(machine: u16, pe32_plus: bool, rsrc: Option<&[u8]>) -> Vec<u8> {
+        // Size of the optional header before its 16 data directories.
+        let (magic, fixed): (u16, usize) = if pe32_plus { (0x20b, 112) } else { (0x10b, 96) };
+        let optional = 0x58;
+        let section = optional + fixed + 128;
+        let mut exe = vec![0u8; RSRC_AT];
+        put(&mut exe, 0, b"MZ");
+        put(&mut exe, 0x3c, &0x40u32.to_le_bytes());
+        put(&mut exe, 0x40, b"PE\0\0");
+        put(&mut exe, 0x44, &machine.to_le_bytes());
+        put(&mut exe, 0x46, &1u16.to_le_bytes());
+        put(&mut exe, 0x54, &((fixed + 128) as u16).to_le_bytes());
+        put(&mut exe, optional, &magic.to_le_bytes());
+        put(&mut exe, optional + fixed - 4, &16u32.to_le_bytes());
+        let size = rsrc.map_or(0, <[u8]>::len) as u32;
+        if rsrc.is_some() {
+            // Data directory 2 is the resource table.
+            put(&mut exe, optional + fixed + 16, &RSRC_RVA.to_le_bytes());
+            put(&mut exe, optional + fixed + 20, &size.to_le_bytes());
+        }
+        put(&mut exe, section, b".rsrc");
+        for (at, value) in [(8, size), (12, RSRC_RVA), (16, size), (20, RSRC_AT as u32)] {
+            put(&mut exe, section + at, &value.to_le_bytes());
+        }
+        exe.extend_from_slice(rsrc.unwrap_or_default());
         exe
+    }
+
+    fn fake_pe(machine: u16) -> Vec<u8> {
+        pe_image(machine, true, Some(&resources(16)))
     }
 
     #[test]
@@ -402,12 +528,68 @@ mod tests {
     }
 
     #[test]
+    fn exe_info_reads_pe32() {
+        let info = exe_info(&pe_image(0x14c, false, Some(&resources(16)))).unwrap();
+        assert_eq!((info.arch, info.version), (Arch::X86, Some((0, 77, 6))));
+    }
+
+    #[test]
     fn exe_info_rejects_non_pe() {
         assert!(exe_info(b"MZ").is_err());
         assert!(exe_info(b"").is_err());
         let mut wild = fake_pe(0x8664);
         wild[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(exe_info(&wild).is_err());
+    }
+
+    #[test]
+    fn exe_info_rejects_truncated_files() {
+        let pe = fake_pe(0x8664);
+        // Includes a cut right after the machine field, and cuts inside the resources.
+        for len in 0..pe.len() {
+            assert!(
+                matches!(exe_info(&pe[..len]), Err(Error::Damaged(_))),
+                "accepted {len} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn exe_info_ignores_version_bytes_outside_the_resource() {
+        let mut decoy = fixed_file_info();
+        decoy[8] = 99;
+        for rsrc in [Some(resources(16)), None] {
+            let expected = rsrc.as_ref().map(|_| (0, 77, 6));
+            let mut exe = pe_image(0x8664, true, rsrc.as_deref());
+            put(&mut exe, 0x300, &decoy);
+            exe.extend(&decoy);
+            assert_eq!(exe_info(&exe).unwrap().version, expected);
+        }
+    }
+
+    #[test]
+    fn exe_info_without_a_version_resource() {
+        // 24 is RT_MANIFEST.
+        let exe = pe_image(0x8664, true, Some(&resources(24)));
+        assert_eq!(exe_info(&exe).unwrap().version, None);
+        let exe = pe_image(0x8664, true, None);
+        assert_eq!(exe_info(&exe).unwrap().version, None);
+    }
+
+    #[test]
+    fn exe_info_rejects_a_damaged_version_resource() {
+        for (at, value) in [
+            (20, u32::MAX),     // subdirectory outside the section
+            (72, u32::MAX),     // data outside every section
+            (76, u32::MAX),     // data longer than the section
+            (76, 20),           // too short for the fixed info
+            (128, 0x1234_5678), // wrong signature
+        ] {
+            let mut rsrc = resources(16);
+            put(&mut rsrc, at, &value.to_le_bytes());
+            let exe = pe_image(0x8664, true, Some(&rsrc));
+            assert!(exe_info(&exe).is_err(), "accepted damage at {at}");
+        }
     }
 
     #[test]
@@ -420,7 +602,27 @@ mod tests {
     #[test]
     fn unreadable_inventory_still_counts_as_bundled() {
         let exe = with_zip(fake_base(64), "uploads/inventory.csv", b"Nothing\nuseful\n");
-        assert_eq!(bundled_tools(&exe).len(), 1);
+        assert_eq!(bundled_tools(&exe), [UNREADABLE]);
+    }
+
+    #[test]
+    fn oversized_inventory_cut_between_records_is_unreadable() {
+        // "ToolName\n" is 9 bytes and each record 8, so the limit falls between records.
+        let mut csv = b"ToolName\n".to_vec();
+        csv.extend(b"WinPmem\n".repeat((MAX_PLAIN - 9) / 8));
+        csv.extend(vec![b'\n'; (MAX_PLAIN - 9) % 8]);
+        csv.extend(b"Hidden\n");
+        let exe = with_zip(fake_base(64), "uploads/inventory.csv", &csv);
+        assert_eq!(bundled_tools(&exe), [UNREADABLE]);
+    }
+
+    #[test]
+    fn tool_beyond_the_inventory_limit_is_not_lost() {
+        let mut csv = b"ToolName\n".to_vec();
+        csv.extend(vec![b'\n'; MAX_PLAIN]);
+        csv.extend(b"WinPmem\n");
+        let exe = with_zip(fake_base(64), "uploads/inventory.csv", &csv);
+        assert_eq!(bundled_tools(&exe), [UNREADABLE]);
     }
 
     #[test]
