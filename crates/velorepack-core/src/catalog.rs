@@ -8,7 +8,9 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 use serde_json::Value;
 
-const TRIAGE: &str = "Windows.Triage.Targets";
+pub(crate) const TRIAGE: &str = "Windows.Triage.Targets";
+/// The name of `extra_paths_definition`.
+pub(crate) const EXTRA_PATHS_NAME: &str = "Custom.VeloRepack.ExtraPaths";
 
 /// One parameter of an artifact. `kind` is Velociraptor's type name; empty means plain text.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -382,7 +384,7 @@ mod tests {
     #[test]
     fn extra_paths_definition_searches_and_uploads() {
         let def = extra_paths_definition();
-        assert_eq!(def["name"], "Custom.VeloRepack.ExtraPaths");
+        assert_eq!(def["name"], EXTRA_PATHS_NAME);
         assert_eq!(
             def["parameters"],
             serde_json::json!([{"name": "Paths", "type": "json_array", "default": "[]"}])

@@ -385,7 +385,7 @@ fn strings(value: &Value) -> Vec<String> {
 }
 
 /// Velociraptor holds some JSON inside strings; real JSON is returned as it is.
-fn decoded(value: &Value) -> Value {
+pub(crate) fn decoded(value: &Value) -> Value {
     value
         .as_str()
         .and_then(|s| serde_json::from_str(s).ok())

@@ -3,6 +3,7 @@
 pub mod catalog;
 pub mod config;
 pub mod container;
+pub mod settings;
 
 #[cfg(test)]
 pub(crate) mod test_support {
