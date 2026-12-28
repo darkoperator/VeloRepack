@@ -294,6 +294,33 @@ fn tools_block() {
 }
 
 #[test]
+fn tools_of_replaced_definitions_block() {
+    for name in [KAPE, "Collector", FETCH_BINARY, TRIAGE] {
+        let (_, notes) = upgraded(|c| {
+            let mut def = c.definition(name).cloned().unwrap_or(json!({"name": name}));
+            def["tools"] = json!([{"name": "ToolA"}]);
+            c.put_definition(def);
+        });
+        let ids: Vec<&Note> = notes
+            .iter()
+            .filter(|n| n.severity == Severity::Block)
+            .collect();
+        assert_eq!(ids.len(), 1, "{name}: {notes:#?}");
+        assert_eq!(ids[0].id, format!("artifact-tools:{name}"));
+        assert!(ids[0].text.contains("ToolA"));
+    }
+}
+
+#[test]
+fn tools_of_a_kept_definition_are_reported_once() {
+    let (_, notes) = upgraded(|c| {
+        c.put_definition(json!({"name": "Custom.T", "tools": [{"name": "ToolA"}]}));
+        select(c, &["Custom.T", "Custom.T/Part"]);
+    });
+    assert_eq!(serious(&notes), ["artifact-tools:Custom.T"]);
+}
+
+#[test]
 fn pgp_blocks() {
     let (c, notes) = upgraded(|c| c.set_param("encryption_scheme", json!("PGP")));
     let settings = Settings::read(&c, cat());

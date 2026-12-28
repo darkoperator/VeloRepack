@@ -20,6 +20,10 @@ const VSS_AGE: &str = "VSSAnalysisAge";
 const NO_EQUIVALENT: [&str; 2] = ["UseAutoAccessor", "NTFS_CACHE_TIME"];
 const RULES: [&str; 2] = ["KapeRules", "KapeTargets"];
 
+/// What Notepad++ was called, and is now. By its letters it could also be `Notepad`, which is
+/// Windows Notepad.
+const NOTEPAD_PLUS_PLUS: (&str, &str) = ("Notepad__", "Notepad_");
+
 /// Parameters of the new artifact.
 const TARGETS: &str = "Targets";
 const HIGH_LEVEL: &str = "HighLevelTargets";
@@ -39,17 +43,25 @@ pub(super) fn convert(
     if !names.iter().any(|n| is_kape(n)) {
         return;
     }
-    let mut old = Map::new();
+    // Each selected source of the artifact has its own arguments.
+    let mut sources: Vec<&String> = Vec::new();
     for name in names.iter().filter(|n| is_kape(n)) {
-        if let Some(Value::Object(values)) = args.shift_remove(name) {
-            old.extend(values);
+        if !sources.contains(&name) {
+            sources.push(name);
         }
     }
+    let selected: Vec<Map<String, Value>> = sources
+        .into_iter()
+        .map(|name| match args.shift_remove(name) {
+            Some(Value::Object(values)) => values,
+            _ => Map::new(),
+        })
+        .collect();
     let definition = c.definition(KAPE).cloned();
     c.remove_definition(KAPE);
 
     // A collector that selects the new artifact itself keeps its own definition of it.
-    let selects_triage = names.iter().any(|n| n == TRIAGE);
+    let selects_triage = names.iter().any(|n| split_source(n).0 == TRIAGE);
     let own = c.definition(TRIAGE);
     if !selects_triage && own.is_some_and(|own| !same_definition(own, cat.triage())) {
         notes.acknowledge(
@@ -66,37 +78,46 @@ pub(super) fn convert(
         .unwrap_or(cat.triage())
         .clone();
 
-    let new = if takes_new_parameters(definition.as_ref(), &old, cat) {
-        notes.info(
-            "kape-renamed",
-            format!("{KAPE} is now called {TRIAGE}. Its settings were carried over."),
-        );
-        stub_args(old, definition.as_ref(), &triage, notes)
-    } else {
-        notes.info(
-            "kape-converted",
-            format!(
-                "{KAPE} was replaced by {TRIAGE}, with the same drives and KAPE targets. As \
-                 before, it uploads every matching file and runs slow searches."
-            ),
-        );
-        if definition.is_some() {
-            notes.acknowledge(
-                "kape-definition",
+    let mut parts: Vec<Map<String, Value>> =
+        if takes_new_parameters(definition.as_ref(), &selected, cat) {
+            notes.info(
+                "kape-renamed",
+                format!("{KAPE} is now called {TRIAGE}. Its settings were carried over."),
+            );
+            selected
+                .into_iter()
+                .map(|args| stub_args(args, definition.as_ref(), &triage, notes))
+                .collect()
+        } else {
+            notes.info(
+                "kape-converted",
                 format!(
-                    "This collector had its own version of {KAPE}. Any rules added to it are \
-                     gone, so check the selected KAPE targets."
+                    "{KAPE} was replaced by {TRIAGE}, with the same drives and KAPE targets. As \
+                     before, it uploads every matching file and runs slow searches."
                 ),
             );
-        }
-        converted_args(&old, definition.as_ref(), &triage, notes)
-    };
-    let new = if selects_triage {
+            if definition.is_some() {
+                notes.acknowledge(
+                    "kape-definition",
+                    format!(
+                        "This collector had its own version of {KAPE}. Any rules added to it are \
+                         gone, so check the selected KAPE targets."
+                    ),
+                );
+            }
+            let mut ignored = Vec::new();
+            let parts = selected
+                .iter()
+                .map(|args| converted_args(args, definition.as_ref(), &triage, &mut ignored, notes))
+                .collect();
+            note_ignored_options(&ignored, notes);
+            parts
+        };
+    if names.iter().any(|n| n == TRIAGE) {
         let existing = args.get(TRIAGE).and_then(Value::as_object);
-        merge(existing.cloned().unwrap_or_default(), new, &triage, notes)
-    } else {
-        new
-    };
+        parts.insert(0, existing.cloned().unwrap_or_default());
+    }
+    let new = merge_all(parts, &triage, notes);
     args.insert(TRIAGE.into(), Value::Object(new));
     c.put_definition(triage);
 
@@ -113,14 +134,15 @@ pub(super) fn convert(
 /// Whether this is the deprecated stand-in rather than the old artifact.
 fn takes_new_parameters(
     definition: Option<&Value>,
-    args: &Map<String, Value>,
+    selected: &[Map<String, Value>],
     cat: &Catalog,
 ) -> bool {
     match definition {
         Some(def) => named(list(def, "parameters"), TARGETS).is_some(),
         None => {
             let params = cat.get(TRIAGE).map_or(&[][..], |a| &a.params);
-            args.keys().any(|arg| params.iter().any(|p| p.name == *arg))
+            let mut args = selected.iter().flat_map(Map::keys);
+            args.any(|arg| params.iter().any(|p| p.name == *arg))
         }
     }
 }
@@ -146,18 +168,20 @@ fn stub_args(
     for list in [TARGETS, HIGH_LEVEL] {
         for target in string_list(&text(args.get(list))).unwrap_or_default() {
             if !choices.contains(&target.as_str()) {
-                note_unknown_target(&target, &choices, notes);
+                note_unknown_target(&target, notes);
             }
         }
     }
     args
 }
 
-/// The old artifact's arguments in the new artifact's terms.
+/// The old artifact's arguments in the new artifact's terms. Adds to `ignored` the options that
+/// look on but were not.
 fn converted_args(
     old: &Map<String, Value>,
     definition: Option<&Value>,
     triage: &Value,
+    ignored: &mut Vec<String>,
     notes: &mut Notes,
 ) -> Map<String, Value> {
     let params = definition.map_or(&[][..], |def| list(def, "parameters"));
@@ -168,7 +192,6 @@ fn converted_args(
     };
     let choices = target_names(triage);
     let mut selected = Vec::new();
-    let mut ignored = Vec::new();
 
     for (name, value) in old {
         let id = format!("kape-option:{name}");
@@ -195,8 +218,8 @@ fn converted_args(
         } else if argument_is_on(value) {
             selected.push(name.as_str());
         } else if is_option() {
-            if looks_on(&text(Some(value))) {
-                ignored.push(name.as_str());
+            if looks_on(&text(Some(value))) && !ignored.contains(name) {
+                ignored.push(name.clone());
             }
         } else if !is_off(&text(Some(value))) {
             notes.info(
@@ -204,16 +227,6 @@ fn converted_args(
                 format!("The KAPE option {name} is not known and was dropped."),
             );
         }
-    }
-    if !ignored.is_empty() {
-        notes.info(
-            "kape-ignored-options",
-            format!(
-                "The old collector ignored these KAPE options because of how they were set: {}. \
-                 They are still off, so select them under KAPE targets if you want them.",
-                ignored.join(", ")
-            ),
-        );
     }
     let by_default = params
         .iter()
@@ -225,7 +238,7 @@ fn converted_args(
     let mut targets: Vec<&str> = Vec::new();
     for name in selected {
         let Some(target) = find_target(name, &choices) else {
-            note_unknown_target(name, &choices, notes);
+            note_unknown_target(name, notes);
             continue;
         };
         if !target.eq_ignore_ascii_case(name) {
@@ -254,6 +267,19 @@ fn converted_args(
         new.insert(VSS_DAYS.into(), age.into());
     }
     new
+}
+
+fn note_ignored_options(ignored: &[String], notes: &mut Notes) {
+    if !ignored.is_empty() {
+        notes.info(
+            "kape-ignored-options",
+            format!(
+                "The old collector ignored these KAPE options because of how they were set: {}. \
+                 They are still off, so select them under KAPE targets if you want them.",
+                ignored.join(", ")
+            ),
+        );
+    }
 }
 
 /// The comma-separated drives; none means the old default.
@@ -314,6 +340,10 @@ fn find_target<'a>(name: &str, choices: &[&'a str]) -> Option<&'a str> {
     if let Some(found) = found {
         return Some(found);
     }
+    let (old, new) = NOTEPAD_PLUS_PLUS;
+    if name == old {
+        return choices.iter().find(|c| **c == new).copied();
+    }
     let wanted = plain(name);
     let mut alike = choices.iter().filter(|c| plain(c) == wanted);
     match (alike.next(), alike.next()) {
@@ -322,33 +352,61 @@ fn find_target<'a>(name: &str, choices: &[&'a str]) -> Option<&'a str> {
     }
 }
 
-fn note_unknown_target(name: &str, choices: &[&str], notes: &mut Notes) {
-    // `Notepad++` was once spelled `Notepad__` and is now `Notepad_`.
-    let respelled = name.replace("__", "_");
-    let advice = match find_target(&respelled, choices) {
-        Some(close) => format!("Select \"{close}\" instead if it is what you need."),
-        None => "Look for a replacement under KAPE targets.".to_owned(),
-    };
+fn note_unknown_target(name: &str, notes: &mut Notes) {
     notes.acknowledge(
         format!("kape-target:{name}"),
         format!(
-            "The KAPE target \"{name}\" no longer exists, so its files won't be collected. {advice}"
+            "The KAPE target \"{name}\" no longer exists, so its files won't be collected. Look \
+             for a replacement under KAPE targets."
         ),
     );
 }
 
-/// Joins two sets of arguments for the new artifact. An absent argument means the default.
-/// Where they disagree, the one that collects more is used if that can be told.
+/// Joins the arguments of every selection that becomes the one new artifact.
+fn merge_all(
+    parts: Vec<Map<String, Value>>,
+    triage: &Value,
+    notes: &mut Notes,
+) -> Map<String, Value> {
+    let several = parts.len() > 1;
+    let mut conflicts = Vec::new();
+    let merged = parts
+        .into_iter()
+        .reduce(|all, part| merge(all, part, triage, &mut conflicts))
+        .unwrap_or_default();
+    if !conflicts.is_empty() {
+        notes.acknowledge(
+            "kape-merged",
+            format!(
+                "Several selections of {KAPE} or {TRIAGE} are now one artifact, but they \
+                 disagreed on: {}. Check these settings.",
+                conflicts.join(", ")
+            ),
+        );
+    } else if several {
+        notes.info(
+            "kape-merged",
+            format!(
+                "Several selections of {KAPE} or {TRIAGE} are now one artifact, which collects \
+                 what they did together."
+            ),
+        );
+    }
+    merged
+}
+
+/// Joins two sets of arguments, naming in `conflicts` the ones that disagree. An absent argument
+/// means the default. Of two that disagree, the one that collects more is used if that can be
+/// told, and otherwise the first.
 fn merge(
     mut existing: Map<String, Value>,
     added: Map<String, Value>,
     triage: &Value,
-    notes: &mut Notes,
+    conflicts: &mut Vec<String>,
 ) -> Map<String, Value> {
     let mut names: Vec<String> = existing.keys().chain(added.keys()).cloned().collect();
     names.sort();
     names.dedup();
-    let mut conflicts = Vec::new();
     for name in names {
         let value_in = |args: &Map<String, Value>| match args.get(&name) {
             Some(value) => text(Some(value)),
@@ -372,22 +430,9 @@ fn merge(
         if collects_more(&name, &theirs, &ours) {
             existing.insert(name.clone(), theirs.into());
         }
-        conflicts.push(name);
-    }
-    if conflicts.is_empty() {
-        notes.info(
-            "kape-merged",
-            format!("{KAPE} and {TRIAGE} were both selected. They are now one artifact."),
-        );
-    } else {
-        notes.acknowledge(
-            "kape-merged",
-            format!(
-                "{KAPE} and {TRIAGE} were both selected and are now one artifact, but they \
-                 disagreed on: {}. Check these settings.",
-                conflicts.join(", ")
-            ),
-        );
+        if !conflicts.contains(&name) {
+            conflicts.push(name);
+        }
     }
     existing
 }
@@ -419,7 +464,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::super::fixtures::*;
-    use super::super::{Severity, upgrade};
+    use super::super::{Note, Severity, upgrade};
     use super::*;
     use crate::catalog::TRIAGE;
     use crate::config::CollectorConfig;
@@ -516,13 +561,131 @@ mod tests {
     }
 
     #[test]
-    fn a_respelled_target_with_two_matches_is_left_to_the_user() {
-        // `Notepad` is Windows Notepad, `Notepad_` is Notepad++.
+    fn notepad_plus_plus_and_notepad_stay_apart() {
         let (c, notes) = kape(json!({"Notepad__": "Y"}));
-        assert!(triage_list(&c, "Targets").is_empty());
-        assert_eq!(serious(&notes), ["kape-target:Notepad__"]);
-        let text = &note(&notes, "kape-target:Notepad__").text;
-        assert!(text.contains("\"Notepad_\""), "{text}");
+        assert_eq!(triage_list(&c, "Targets"), ["Notepad_"]);
+        assert_eq!(serious(&notes), [""; 0]);
+        assert!(has(&notes, "kape-target-renamed:Notepad__"));
+
+        let (c, notes) = kape(json!({"Notepad": "Y"}));
+        assert_eq!(triage_list(&c, "Targets"), ["Notepad"]);
+        assert!(!has(&notes, "kape-target-renamed:Notepad"));
+    }
+
+    #[test]
+    fn a_respelled_target_with_no_single_match_is_left_to_the_user() {
+        let own = json!({"name": TRIAGE, "parameters": [
+            {"name": "Targets", "default": "[]", "choices": ["A_B", "AB", "Notepad"]},
+        ]});
+        let (c, notes) = upgraded(|c| {
+            both(c, json!({"A__B": "Y", "Notepad__": "Y"}), json!({}));
+            c.put_definition(own);
+        });
+        assert!(triage_arg_is_absent(&c, "Targets"));
+        assert!(has(&notes, "kape-target:A__B") && has(&notes, "kape-target:Notepad__"));
+    }
+
+    /// Selects these sources of the stand-in, each with its own arguments.
+    fn sources(definition: Option<Value>, sources: [Value; 2]) -> (CollectorConfig, Vec<Note>) {
+        upgraded(|c| {
+            let names = [format!("{KAPE}/A"), format!("{KAPE}/B")];
+            select(c, &[&names[0], "Windows.System.Pslist", &names[1]]);
+            if let Some(definition) = definition {
+                c.put_definition(definition);
+            }
+            for (name, args) in names.iter().zip(sources) {
+                set_args(c, name, args);
+            }
+        })
+    }
+
+    #[test]
+    fn two_sources_with_different_targets_keep_both() {
+        for definition in [Some(stub()), None] {
+            let (c, notes) = sources(
+                definition,
+                [
+                    json!({"Targets": "[\"WSL\"]", "Devices": "[\"D:\"]"}),
+                    json!({"Targets": "[\"MFT\",\"WSL\"]", "Devices": "[\"E:\"]"}),
+                ],
+            );
+            assert_eq!(c.artifacts(), [TRIAGE, "Windows.System.Pslist"]);
+            assert_eq!(triage_list(&c, "Targets"), ["WSL", "MFT"]);
+            assert_eq!(triage_list(&c, "Devices"), ["D:", "E:"]);
+            assert_eq!(serious(&notes), [""; 0]);
+            assert_eq!(note(&notes, "kape-merged").severity, Severity::Info);
+        }
+    }
+
+    #[test]
+    fn two_sources_that_disagree_need_acknowledgement() {
+        let (c, notes) = sources(
+            Some(stub()),
+            [
+                json!({"Targets": "[\"WSL\"]", "CollectionPolicy": "AllFiles", "VSS_MAX_AGE_DAYS": "3"}),
+                json!({"Targets": "[\"WSL\"]", "CollectionPolicy": "HashOnly", "VSS_MAX_AGE_DAYS": "3"}),
+            ],
+        );
+        assert_eq!(triage_arg(&c, "CollectionPolicy"), "AllFiles");
+        assert_eq!(triage_arg(&c, "VSS_MAX_AGE_DAYS"), "3");
+        assert_eq!(serious(&notes), ["kape-merged"]);
+        let text = &note(&notes, "kape-merged").text;
+        assert!(text.contains("CollectionPolicy") && !text.contains("VSS"));
+        assert!(!text.contains("HashOnly") && !text.contains("AllFiles"));
+    }
+
+    #[test]
+    fn a_source_without_arguments_counts_with_its_defaults() {
+        let args = json!({"Targets": "[\"WSL\"]", "CollectionPolicy": "HashOnly"});
+        let (c, notes) = sources(None, [args, json!({})]);
+        assert_eq!(triage_list(&c, "Targets"), ["WSL"]);
+        assert_eq!(triage_arg(&c, "CollectionPolicy"), "ExcludeSigned");
+        assert_eq!(serious(&notes), ["kape-merged"]);
+    }
+
+    #[test]
+    fn old_style_sources_merge_too() {
+        let (c, notes) = sources(
+            None,
+            [
+                json!({"WSL": "Y", "Device": "D:", "MFT": "1"}),
+                json!({"KapeTriage": "Y", "Device": "E:", "RemoteAdmin": "yes"}),
+            ],
+        );
+        assert_eq!(triage_list(&c, "Targets"), ["WSL", "KapeTriage"]);
+        assert_eq!(triage_list(&c, "Devices"), ["D:", "E:"]);
+        let ignored = &note(&notes, "kape-ignored-options").text;
+        assert!(ignored.contains("MFT, RemoteAdmin"), "{ignored}");
+        assert_eq!(serious(&notes), [""; 0]);
+    }
+
+    #[test]
+    fn a_name_listed_twice_is_one_selection() {
+        let args = json!({"Targets": "[\"WSL\"]", "CollectionPolicy": "HashOnly"});
+        let (c, notes) = upgraded(|c| {
+            select(c, &[KAPE, KAPE]);
+            set_args(c, KAPE, args.clone());
+        });
+        assert_eq!(c.artifacts(), [TRIAGE]);
+        assert_eq!(c.artifact_args()[TRIAGE], args);
+        assert!(!has(&notes, "kape-merged"));
+    }
+
+    #[test]
+    fn a_selected_source_of_triage_keeps_its_definition() {
+        let own = json!({"name": TRIAGE, "parameters": [
+            {"name": "Targets", "default": "[]", "choices": ["OwnTarget"]},
+        ]});
+        let source = format!("{TRIAGE}/Uploads");
+        let (c, notes) = upgraded(|c| {
+            select(c, &[KAPE, &source]);
+            set_args(c, KAPE, json!({"OwnTarget": "Y"}));
+            c.put_definition(own.clone());
+        });
+        assert!(c.definition(TRIAGE) == Some(&own));
+        assert_eq!(c.artifacts(), [TRIAGE, &source]);
+        assert_eq!(triage_list(&c, "Targets"), ["OwnTarget"]);
+        assert_eq!(serious(&notes), [""; 0]);
     }
 
     #[test]
@@ -610,12 +773,14 @@ mod tests {
         same["tools"] = json!([]);
         let mut other = cat().triage().clone();
         other["export"] = json!("LET X <= 1");
+        let mut guarded = cat().triage().clone();
+        guarded["precondition"] = json!("SELECT 1 FROM scope() WHERE FALSE");
         let mut more = cat().triage().clone();
         more["parameters"]
             .as_array_mut()
             .unwrap()
             .push(json!({"name": "Own"}));
-        for (own, replaced) in [(same, false), (other, true), (more, true)] {
+        for (own, replaced) in [(same, false), (other, true), (guarded, true), (more, true)] {
             for definition in [None, Some(stub())] {
                 let (c, notes) = upgraded(|c| {
                     c.put_definition(own.clone());

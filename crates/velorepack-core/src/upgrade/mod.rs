@@ -90,10 +90,12 @@ pub fn upgrade(
 ) -> (CollectorConfig, Vec<Note>) {
     let mut c = old;
     let mut notes = Notes::default();
+    // Before converting, which discards the definitions it replaces.
+    block_embedded_tools(&c, &mut notes);
     if version.is_none_or(|v| v < cat.base_version()) {
         convert(&mut c, version, cat, &mut notes);
     }
-    block_tools(&c, cat, &mut notes);
+    block_built_in_tools(&c, cat, &mut notes);
     (c, notes.0)
 }
 
@@ -105,7 +107,8 @@ fn convert(c: &mut CollectorConfig, version: Option<Version>, cat: &Catalog, not
     };
     settle_unselected_args(&mut selection, version, notes);
     kape::convert(c, &mut selection, cat, notes);
-    if selection.names.iter().any(|n| n == TRIAGE) && c.definition(TRIAGE).is_none() {
+    let is_triage = |name: &String| split_source(name).0 == TRIAGE;
+    if selection.names.iter().any(is_triage) && c.definition(TRIAGE).is_none() {
         c.put_definition(cat.triage().clone());
     }
     resolve_names(c, &mut selection, cat, notes);
@@ -366,38 +369,41 @@ fn vql_parts(def: &Value) -> Vec<&str> {
     parts.into_iter().filter_map(Value::as_str).collect()
 }
 
-/// Third-party tools would be missing from the saved collector, whatever version it came from.
-fn block_tools(c: &CollectorConfig, cat: &Catalog, notes: &mut Notes) {
-    let mut block = |artifact: &str, tools: Vec<String>| {
-        if !tools.is_empty() {
-            notes.add(
-                Severity::Block,
-                format!("artifact-tools:{artifact}"),
-                format!(
-                    "{artifact} needs third-party tools ({}), which VeloRepack can't add. This \
-                     collector can't be saved.",
-                    tools.join(", ")
-                ),
-            );
-        }
-    };
+fn block_embedded_tools(c: &CollectorConfig, notes: &mut Notes) {
     for name in c.definition_names() {
         let tools = c
             .definition(&name)
             .map_or(&[][..], |def| list(def, "tools"));
-        let tool_name = |tool| match name_of(tool) {
-            Some(name) => name.to_owned(),
-            None => "unnamed tool".to_owned(),
-        };
-        block(&name, tools.iter().map(tool_name).collect());
+        let tools: Vec<&str> = tools
+            .iter()
+            .map(|tool| name_of(tool).unwrap_or("unnamed tool"))
+            .collect();
+        note_tools(&name, &tools.join(", "), notes);
     }
+}
+
+fn block_built_in_tools(c: &CollectorConfig, cat: &Catalog, notes: &mut Notes) {
     for name in c.artifacts() {
         let (artifact, _) = split_source(&name);
         if c.definition(artifact).is_none()
             && let Some(known) = cat.resolve(artifact)
         {
-            block(artifact, known.tools.clone());
+            note_tools(artifact, &known.tools.join(", "), notes);
         }
+    }
+}
+
+/// Third-party tools would be missing from the saved collector, whatever version it came from.
+fn note_tools(artifact: &str, tools: &str, notes: &mut Notes) {
+    if !tools.is_empty() {
+        notes.add(
+            Severity::Block,
+            format!("artifact-tools:{artifact}"),
+            format!(
+                "{artifact} needs third-party tools ({tools}), which VeloRepack can't add. This \
+                 collector can't be saved."
+            ),
+        );
     }
 }
 

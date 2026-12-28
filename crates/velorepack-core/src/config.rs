@@ -169,8 +169,21 @@ impl CollectorConfig {
     }
 }
 
-/// Checks that Velociraptor's readback of a saved collector says what was intended. Fields it
-/// adds or drops are ignored. The error says where they differ, never what either side holds.
+/// The fields of a definition, besides its text, parameters and sources, that decide whether and
+/// how it runs. `config show` leaves out empty ones and otherwise keeps them as they are.
+const EXECUTION_FIELDS: [&str; 8] = [
+    "aliases",
+    "type",
+    "required_permissions",
+    "implied_permissions",
+    "impersonate",
+    "resources",
+    "tools",
+    "imports",
+];
+
+/// Checks that Velociraptor's readback of a saved collector says what was intended. Fields that
+/// do not affect what runs, such as descriptions, are ignored. The error says where they differ, never what either side holds.
 pub fn semantically_equal(
     intended: &CollectorConfig,
     readback: &CollectorConfig,
@@ -188,7 +201,7 @@ pub fn semantically_equal(
     Ok(())
 }
 
-/// Whether two definitions have the same parameters and run the same VQL.
+/// Whether two definitions have the same parameters and run the same VQL in the same way.
 pub(crate) fn same_definition(a: &Value, b: &Value) -> bool {
     definition_kept(a, b).is_ok() && definition_kept(b, a).is_ok()
 }
@@ -196,8 +209,15 @@ pub(crate) fn same_definition(a: &Value, b: &Value) -> bool {
 /// Checks that `theirs` has all that `ours` has; parameters it adds are ignored.
 fn definition_kept(ours: &Value, theirs: &Value) -> Result<(), String> {
     let def = name_of(ours).unwrap_or("(unnamed)");
-    if trimmed(ours, "export") != trimmed(theirs, "export") {
-        return Err(format!("{def}.export differs"));
+    for field in ["export", "precondition"] {
+        if trimmed(ours, field) != trimmed(theirs, field) {
+            return Err(format!("{def}.{field} differs"));
+        }
+    }
+    for field in EXECUTION_FIELDS {
+        if ours.get(field).and_then(set_part) != theirs.get(field).and_then(set_part) {
+            return Err(format!("{def}.{field} differs"));
+        }
     }
     for param in list(ours, "parameters") {
         let Some(name) = name_of(param) else { continue };
@@ -249,8 +269,10 @@ fn validate(autoexec: &Value) -> Result<(), Error> {
         if !names.insert(name) {
             return Err(Error::DuplicateDefinition(name.into()));
         }
-        if !string_or_null(&def["export"]) {
-            return Err(malformed(format!("{name}.export")));
+        for field in ["export", "precondition"] {
+            if !string_or_null(&def[field]) {
+                return Err(malformed(format!("{name}.{field}")));
+            }
         }
         validate_parameters(name, &def["parameters"])?;
         validate_sources(name, &def["sources"])?;
@@ -419,6 +441,32 @@ fn same_default(a: Option<&Value>, b: Option<&Value>) -> bool {
         a.map(decoded) == b.map(decoded)
     } else {
         text(a) == text(b)
+    }
+}
+
+/// The value without what Velociraptor treats as not set: empty text, zero, false, and lists and
+/// mappings with nothing in them. `None` if nothing is left.
+fn set_part(value: &Value) -> Option<Value> {
+    match value {
+        Value::Null | Value::Bool(false) => None,
+        Value::String(s) if s.is_empty() => None,
+        // 5 and 5.0 are the same limit.
+        Value::Number(n) => n.as_f64().filter(|n| *n != 0.0).map(Value::from),
+        Value::Array(items) if items.is_empty() => None,
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .map(|item| set_part(item).unwrap_or_default())
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let set: Map<String, Value> = map
+                .iter()
+                .filter_map(|(key, value)| Some((key.clone(), set_part(value)?)))
+                .collect();
+            (!set.is_empty()).then_some(Value::Object(set))
+        }
+        other => Some(other.clone()),
     }
 }
 
@@ -1136,6 +1184,71 @@ mod tests {
             assert!(err.starts_with(location), "{location}: {err}");
             assert!(!err.contains("SECRET"), "{err}");
         }
+    }
+
+    #[test]
+    fn everything_that_affects_execution_is_compared() {
+        let make = |field: &str, value: Value| {
+            parse(json!({"autoexec": {"artifact_definitions": [{"name": "D", field: value}]}}))
+        };
+        for (field, value, empty) in [
+            (
+                "precondition",
+                json!("SELECT 'SECRET' FROM scope()"),
+                json!(""),
+            ),
+            ("export", json!("LET X <= 'SECRET'"), json!("")),
+            ("type", json!("SECRET"), json!("")),
+            ("impersonate", json!("SECRET"), json!("")),
+            ("aliases", json!(["SECRET"]), json!([])),
+            ("imports", json!(["SECRET"]), json!([])),
+            ("required_permissions", json!(["SECRET"]), json!([])),
+            ("implied_permissions", json!(["SECRET"]), json!([])),
+            ("tools", json!([{"name": "SECRET"}]), json!([])),
+            (
+                "resources",
+                json!({"timeout": 5}),
+                json!({"timeout": 0, "cpu_limit": 0.0}),
+            ),
+        ] {
+            let set = make(field, value.clone());
+            assert_eq!(semantically_equal(&set, &set), Ok(()));
+            // Velociraptor leaves out what is empty.
+            let without = make("name", json!("D"));
+            for unset in [&without, &make(field, empty), &make(field, Value::Null)] {
+                assert_eq!(semantically_equal(unset, &without), Ok(()), "{field}");
+                assert_eq!(semantically_equal(&without, unset), Ok(()), "{field}");
+                for (a, b) in [(&set, unset), (unset, &set)] {
+                    let err = semantically_equal(a, b).unwrap_err();
+                    assert_eq!(err, format!("D.{field} differs"));
+                }
+            }
+        }
+        let tool = |tool: Value| make("tools", json!([tool]));
+        let plain = tool(json!({"name": "T", "url": "", "serve_locally": false}));
+        assert_eq!(
+            semantically_equal(&plain, &tool(json!({"name": "T"}))),
+            Ok(())
+        );
+        let other = tool(json!({"name": "T", "url": "u"}));
+        assert!(semantically_equal(&plain, &other).is_err());
+        let limit = |n: Value| make("resources", json!({"cpu_limit": n}));
+        assert_eq!(
+            semantically_equal(&limit(json!(5)), &limit(json!(5.0))),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_precondition_that_is_not_text_is_refused() {
+        let config = json!({"autoexec": {"artifact_definitions": [
+            {"name": "D", "precondition": ["SECRET"]}
+        ]}});
+        let err = refusal(config.to_string().as_bytes());
+        assert!(
+            matches!(&err, Error::Malformed(at) if at == "D.precondition"),
+            "{err:?}"
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{Note, Notes, Severity, shown, upgrade};
+use super::{Note, Notes, PARAMETERS_SELECT, Severity, shown, upgrade};
 use crate::Error;
 use crate::catalog::Catalog;
 use crate::config::{COLLECTOR, CollectorConfig};
@@ -10,7 +10,8 @@ use crate::container::{Arch, ExeInfo, bundled_tools, exe_info, read_block};
 
 /// A collector, ready to edit.
 pub struct Opened {
-    /// The upgraded settings, or the settings as found if `view_only` is set.
+    /// The upgraded settings, or if `view_only` is set the settings as found, without arguments
+    /// the collector's version ignored.
     pub config: CollectorConfig,
     pub notes: Vec<Note>,
     pub info: ExeInfo,
@@ -30,13 +31,16 @@ pub fn open_bytes(exe: &[u8], cat: &Catalog) -> Result<Opened, Error> {
 }
 
 fn open(exe: &[u8], legacy: bool, cat: &Catalog) -> Result<Opened, Error> {
-    let config = CollectorConfig::parse(&read_block(exe)?).map_err(name_other_config)?;
+    let mut config = CollectorConfig::parse(&read_block(exe)?).map_err(name_other_config)?;
     if config.definition(COLLECTOR).is_none() {
         return Err(Error::NotACollector);
     }
     let info = exe_info(exe)?;
     let view_only = view_only(info, legacy, cat);
     if view_only.is_some() {
+        if info.version.is_none_or(|v| v < PARAMETERS_SELECT) {
+            drop_dormant_args(&mut config);
+        }
         return Ok(Opened {
             config,
             notes: Vec::new(),
@@ -66,6 +70,17 @@ fn open(exe: &[u8], legacy: bool, cat: &Catalog) -> Result<Opened, Error> {
         info,
         view_only,
     })
+}
+
+/// Removes arguments for artifacts that are not listed. `Settings::read` takes them as selected,
+/// which they are not in a version before `PARAMETERS_SELECT`.
+fn drop_dormant_args(c: &mut CollectorConfig) {
+    let names = c.artifacts();
+    let mut args = c.artifact_args();
+    args.retain(|name, _| names.contains(name));
+    if args != c.artifact_args() {
+        c.set_artifact_args(&args);
+    }
 }
 
 /// Says which kind of settings a client or server exe holds, without any of its keys.
@@ -161,6 +176,42 @@ mod tests {
             assert!(opened.config == sample());
             assert_eq!(opened.notes, []);
         }
+    }
+
+    /// Collectors before 0.77.4 did not collect what only `Parameters` names.
+    #[test]
+    fn dormant_arguments_are_not_shown_as_selected() {
+        let dormant = "Windows.System.TaskScheduler";
+        let mut c = sample();
+        set_args(&mut c, dormant, json!({"Key": "x"}));
+        for (machine, version, selected) in [
+            (0x14c, Some((0, 74, 5)), false),
+            (0x14c, Some((0, 77, 3)), false),
+            (0x14c, None, false),
+            (0x14c, Some((0, 77, 4)), true),
+            (AMD64, Some((0, 78, 0)), true),
+        ] {
+            let exe = fake_collector(machine, version, &c.to_bytes());
+            let opened = open_bytes(&exe, cat()).unwrap_or_else(|e| panic!("{e}"));
+            assert!(opened.view_only.is_some());
+            let shown = Settings::read(&opened.config, cat());
+            let listed = shown.artifacts.iter().any(|a| a == dormant);
+            assert_eq!(listed, selected, "{version:?}");
+            let kept = if selected { &c } else { &sample() };
+            assert_eq!(opened.config.artifact_args(), kept.artifact_args());
+            assert_eq!(opened.config.artifacts(), sample().artifacts());
+        }
+    }
+
+    #[test]
+    fn a_legacy_collectors_dormant_arguments_are_not_shown() {
+        let mut c = sample();
+        set_args(&mut c, "Windows.System.TaskScheduler", json!({}));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("collector-legacy.exe");
+        fs::write(&path, fake_collector(AMD64, OLD, &c.to_bytes())).unwrap();
+        let opened = open_path(&path, cat()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(opened.config.artifact_args(), sample().artifact_args());
     }
 
     #[test]
