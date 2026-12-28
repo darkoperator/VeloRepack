@@ -27,6 +27,8 @@ const QUERY: &str = "SELECT name, aliases, type, tools, description, parameters,
 
 const TRIAGE_URL: &str = "https://triage.velocidex.com/artifacts/Velociraptor_Triage_v0.1.zip";
 const TRIAGE_FILE: &str = "Windows.Triage.Targets.yaml";
+/// Most bytes accepted from the zip entry once decompressed (10 MB).
+const MAX_DEFINITION: u64 = 10 * 1024 * 1024;
 /// What Velociraptor needs to run the definition.
 const TRIAGE_KEPT: [&str; 5] = ["name", "description", "export", "parameters", "sources"];
 /// Documentation and how the GUI shows results.
@@ -261,14 +263,27 @@ fn changed(old: &[Value], new: &[Value]) -> BTreeMap<String, Vec<String>> {
 
 fn triage(zip: &Path) -> Result<Value> {
     let bytes = fs::read(zip)?;
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes))?;
-    let mut yaml = String::new();
-    archive.by_name(TRIAGE_FILE)?.read_to_string(&mut yaml)?;
+    let yaml = read_definition(&bytes)?;
     Ok(json!({
         "source_url": TRIAGE_URL,
         "zip_sha256": sha256(&bytes),
         "definition": triage_definition(&yaml)?,
     }))
+}
+
+/// The YAML of the triage definition inside the zip.
+fn read_definition(zip: &[u8]) -> Result<String> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip))?;
+    let mut yaml = Vec::new();
+    // One byte over the limit is enough to know, whatever size the archive declares.
+    archive
+        .by_name(TRIAGE_FILE)?
+        .take(MAX_DEFINITION + 1)
+        .read_to_end(&mut yaml)?;
+    if yaml.len() as u64 > MAX_DEFINITION {
+        return Err(format!("{TRIAGE_FILE} is over the 10 MB limit").into());
+    }
+    Ok(String::from_utf8(yaml)?)
 }
 
 fn triage_definition(yaml: &str) -> Result<Value> {
@@ -473,6 +488,31 @@ mod tests {
                 "default of Long changed",
             ]
         );
+    }
+
+    /// A zip whose definition is `len` bytes of comment.
+    fn zipped(len: usize) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(TRIAGE_FILE, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&vec![b'#'; len]).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_definition_of_exactly_the_limit_is_read() {
+        let zip = zipped(10 * 1024 * 1024);
+        assert_eq!(read_definition(&zip).unwrap().len(), 10 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_definition_over_the_limit_is_refused() {
+        let zip = zipped(10 * 1024 * 1024 + 1);
+        // It is small on disk: only decompressing it shows the size.
+        assert!(zip.len() < 100_000, "{}", zip.len());
+        let err = read_definition(&zip).unwrap_err().to_string();
+        assert!(err.contains("10 MB"), "{err}");
     }
 
     #[test]
