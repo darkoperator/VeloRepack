@@ -4,9 +4,9 @@
 
 **Goal:** A Windows desktop app that opens a Velociraptor offline collector, edits its settings, and saves a new collector on a clean v0.77.6 exe.
 
-**Architecture:** `velorepack-core` does everything except drawing: read the settings block, upgrade, edit, save, verify. `velorepack` is a thin Rune UI over it. `xtask` generates the shipped catalog data at development time.
+**Architecture:** `velorepack-core` does everything except drawing: read the settings block, upgrade, edit, save, verify. `velorepack` is a thin GPUI UI over it. `xtask` generates the shipped catalog data at development time.
 
-**Tech Stack:** Rust 1.99 (edition 2024), Rune (git, pinned), serde_json with `preserve_order`, serde_yaml_ng, flate2, memchr, zip, sha2, tempfile, thiserror, ureq, `windows` crate.
+**Tech Stack:** Rust 1.99 (edition 2024), gpui-kit 1.2.0 (GPUI 0.3.0), serde_json with `preserve_order`, serde_yaml_ng, flate2, memchr, zip, sha2, tempfile, thiserror, ureq, `windows` crate.
 
 **Spec:** `docs/superpowers/specs/2026-12-28-velorepack-design.md`
 
@@ -17,8 +17,9 @@
 - Never modify the opened file. Never overwrite it or the base exe.
 - Passwords and cloud credentials never appear in logs, errors, `Debug` output, summaries or files other than the saved collector.
 - Damaged input returns an error and never panics. Decompression limit: 10 MB.
-- Rune: `git = "https://github.com/anomalyco/rune"`, `rev = "05d39f85ee6a772a4e92d6789f1faee47c875503"` for every Rune crate. Commit `Cargo.lock`. The crates.io crate named `rune` is an unrelated scripting language; don't use it.
-- `velorepack-core` must not depend on Rune.
+- UI: `gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "component", "assets"] }`, with `test-support` only in dev-dependencies. Commit `Cargo.lock`.
+- Never enable `gpui-fast`, `driver` or `driver-in-release`. The normal (non-dev) dependency tree must not contain `gpui-fast`.
+- `velorepack-core` must not depend on GPUI or gpui-kit.
 - No `.exe`, `.gz` or `.msi` in git. Tests needing real files use `VELOREPACK_BASE_EXE` and `VELOREPACK_SAMPLE`, are marked `#[ignore = "needs ..."]`, and run with `--ignored`.
 - No new dependency on the user's paths, name or email in code, fixtures or network requests.
 
@@ -371,32 +372,32 @@ Follow the spec's "Saving" steps in order. Compare canonical paths, ignoring cas
 
 **Files:** Create `crates/velorepack/{Cargo.toml,src/main.rs,src/state.rs,src/view/mod.rs,src/view/quick.rs}`.
 
-**Before coding:** read `skills/rune/SKILL.md`, `examples/hello`, `crates/rune-kit/README.md` and `docs/kit-api-index.md` at the pinned revision. Rune is pre-release, so take signatures from there. Dependencies: `rune`, and `rune-kit` with `default-features = false`. Confirmed there: `Checkbox::new`, `Select::new(..).build(k, &mut layer)`, `TextInput::new(&TextEdit)`, `Field::new().label().error_opt()`, `Collapsible`, `Callout::danger()`, `Dialog`, `Tx::open_file`, `Tx::save_file`, `El::on_drop_files`, `El::secure`, `rune::task::spawn`, and `Runtime::{new, frame, find, pointer_down, pointer_up}`.
+**Before coding:** read the published sources of `gpui-kit` 1.2.0 (`README.md`, `TESTING.md`), and the settings recipe in `examples/ai_recipes` of github.com/longbridge/gpui-kit. Take signatures from those versions, not from memory. Confirmed there: `App::prompt_for_paths`, `App::prompt_for_new_path`, `on_drop::<ExternalPaths>`, `InputState::masked`/`set_masked`, `Input::mask_toggle`, the `checkbox`, `select`, `collapsible`, `dialog`, `alert` and `virtual_list` modules, and for tests `#[gpui_kit::test]`, `gpui_kit::test::{TestWindowExt, TestAppContextExt, TestSupportExt}`, `find`, `try_find`, `simulate_path_prompt_response` and `simulate_new_path_selection`.
 
 **Interfaces — Produces:**
 ```rust
 pub enum Screen { Welcome, Loading(String), Editing, BaseSetup }
 pub struct Doc { pub path: PathBuf, pub opened: Opened, pub before: Settings, pub now: Settings, pub acknowledged: BTreeSet<String> }
-pub struct AppState { pub screen: Screen, pub doc: Option<Doc>, pub error: Option<String>, /* TextEdit fields, open menus */ }
+pub struct AppState { pub screen: Screen, pub doc: Option<Doc>, pub error: Option<String>, /* input entities, open sections */ }
 impl AppState { pub fn open_result(&mut self, path: PathBuf, r: Result<Opened, Error>);  pub fn dirty(&self) -> bool;  pub fn can_save(&self) -> bool; }
-pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El;
+impl Render for AppState { /* composes view/*.rs */ }          // one Entity<AppState> is the window's content view, inside the kit's Root
 ```
 
-Stable keys for tests: `open`, `output`, `temp`, `protect`, `password`, `password-show`, `drive-C` and so on, `drive-add`, `iis`, `extra-0`, `extra-add`, `extra-remove-0`, `save`.
+Keep every state change in plain `AppState` methods so it can be tested without a window. Stable element ids for tests: `open`, `output`, `temp`, `protect`, `password`, `password-show`, `drive-C` and so on, `drive-add`, `iis`, `extra-0`, `extra-add`, `extra-remove-0`, `save`.
 
 - [ ] **Step 1: Write failing headless tests:** `welcome_offers_open`; `sample_shows_current_values` (C and D checked, IIS shown as "Included by ServerTriage"); `ticking_drive_changes_settings`; `password_warning_visible` with the text "Anyone holding this collector can recover this password."; `password_masked_until_shown`; `temp_folder_warning_visible`; `bad_file_shows_message` ("This isn't a configured offline collector."); `view_only_disables_controls`.
-- [ ] **Step 2:** Run `cargo test -p velorepack`, expect failure. **Step 3:** Implement the quick settings part of the spec's screen. Load files with `rune::task::spawn`, and show "Downloading from iCloud…" when the file has the recall-on-data-access or offline attribute. **Step 4:** Run, expect pass.
-- [ ] **Step 5:** Render light and dark with `--snap`, look at the images, and fix clipping or overlap at 1100x760 and 800x600.
+- [ ] **Step 2:** Run `cargo test -p velorepack`, expect failure. **Step 3:** Implement the quick settings part of the spec's screen. Load files on GPUI's background executor, and show "Downloading from iCloud…" when the file has the recall-on-data-access or offline attribute. **Step 4:** Run, expect pass.
+- [ ] **Step 5:** Capture the window in light and dark themes, using GPUI's `capture_screenshot` where it works on Windows and the running app otherwise. Look at the images, and fix clipping or overlap at 1100x760 and 800x600.
 - [ ] **Step 6:** Commit: `feat(ui): open a collector and edit quick settings`.
 
 ### Task 10: Detail sections
 
 **Files:** Create `src/view/{artifacts,behaviour,limits}.rs`; modify `state.rs`, `view/mod.rs`.
 
-Keys: `artifacts`, `artifact-search`, `artifact:<name>`, `param:<artifact>:<param>`, `kape`, `kape-search`, `target:<name>`, `policy`, `slow`, `limits`, and one per `Limits` field.
+Element ids: `artifacts`, `artifact-search`, `artifact:<name>`, `param:<artifact>:<param>`, `kape`, `kape-search`, `target:<name>`, `policy`, `slow`, `limits`, and one per `Limits` field.
 
 - [ ] **Step 1: Write failing tests:** `search_filters_artifacts`; `selecting_shows_parameters`; `control_matches_type` (bool checkbox, choices select, multichoice checklist, int rejects "abc" with an error, anything else text); `tool_artifacts_disabled_with_reason`; `removing_triage_disables_drives`; `target_checkbox_updates_triage`; `limits_round_trip`; `unlisted_choice_kept` (an unknown current value is shown and saved unchanged).
-- [ ] **Step 2:** Run, expect failure. **Step 3:** Implement with `Collapsible` and virtualized rows. A parameter left at its default is not written to `args`. **Step 4:** Run, expect pass; repeat the image check.
+- [ ] **Step 2:** Run, expect failure. **Step 3:** Implement with the kit's collapsible and virtual list. A parameter left at its default is not written to `args`. **Step 4:** Run, expect pass; repeat the image check.
 - [ ] **Step 5:** Commit: `feat(ui): artifacts, KAPE targets, behaviour and limits`.
 
 ### Task 11: Saving and base setup
@@ -411,7 +412,7 @@ Keys: `artifacts`, `artifact-search`, `artifact:<name>`, `param:<artifact>:<para
 
 **Files:** Create `README.md`; modify `crates/velorepack/src/main.rs` (`windows_subsystem = "windows"`, icon, version resource).
 
-- [ ] **Step 1:** Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`, then the `--ignored` tests with both variables set. Expected: all clean.
+- [ ] **Step 1:** Run `cargo tree -p velorepack -e normal` and confirm it has no `gpui-fast`. Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`, then the `--ignored` tests with both variables set. Expected: all clean.
 - [ ] **Step 2:** Write the README: what it does, first-run base setup including offline import, the password and signature warnings, supported collectors, and how a developer moves to a newer Velociraptor (`Pin`, `xtask gen-data`, tests, VM checklist).
 - [ ] **Step 3:** Run `cargo build --release`. In the real app, open the sample, make all five changes and save. Read the result back with the base exe's `config show --embedded_config`.
 - [ ] **Step 4:** Commit: `docs: README and release build`.

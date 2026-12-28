@@ -6,7 +6,7 @@ Date: 2026-12-28. Status: approved 2026-12-28.
 
 ## Intent
 
-A Windows desktop app, written in Rust with the Rune UI framework, for a DFIR responder who has a
+A Windows desktop app, written in Rust with the GPUI UI framework, for a DFIR responder who has a
 working Velociraptor offline collector and needs a variation of it for the case at hand. Open the
 collector, see its current settings, change them with checkboxes, text boxes and dropdowns, and save
 a new collector ready for triage.
@@ -230,19 +230,21 @@ If any step fails, delete the temporary file and leave everything else as it was
 
 ## Structure
 
-A Cargo workspace with two crates, so that Rune, which is pre-release, can be replaced without touching the
+A Cargo workspace with two crates, so that GPUI, which is pre-1.0, can be upgraded or replaced without touching the
 collector logic:
 
 - **`velorepack-core`**, no UI dependency: `container` (find, read and write the settings block), `config`
   (settings model that keeps unknown fields), `upgrade` (rules and notes), `catalog`, `base` (download, import,
   verify), `save` (the steps above).
-- **`velorepack`**, the Rune app: state and views only. File work runs in the background so the window stays
+- **`velorepack`**, the GPUI app: state and views only. File work runs in the background so the window stays
   responsive.
 
-Pin Rune to an exact git revision of its `dev` branch and commit `Cargo.lock`. Starting point:
-`05d39f85ee6a772a4e92d6789f1faee47c875503`. It needs Rust 1.99, and the machine has 1.99.1. Rune's kit lists the
-controls this needs: checkbox, select, text input, collapsible, dialog, virtualized lists, plus native file
-dialogs and file drop.
+**UI framework (decided 2026-12-28, replacing Rune):** GPUI through GPUI Kit, pinned to `gpui-kit` `=1.2.0`, which
+uses the official `gpui` 0.3.0. Commit `Cargo.lock`. Rune was dropped because it is about two months old and has no
+versioned releases; GPUI has versioned releases and is used in production by the Zed editor. Checked in the published
+sources: native open and save dialogs, dropping files on the window, masked text inputs, checkbox, select, collapsible,
+dialog, virtual lists and headless UI tests. Don't enable the kit's `gpui-fast` engine (a separate variant) or its
+`driver` features (remote control of the app).
 
 ## Errors
 
@@ -273,7 +275,7 @@ Damaged input must never crash the app. Limit decompression to 10 MB.
   committed; tests locate them by environment variable and report clearly when skipped.
 - **Sample:** the user's sample converts with all 17 artifacts present, four KAPE targets, and `C:` and `D:`. A
   fixture derived from it holds only the extracted settings, after checking for secrets.
-- **UI:** Rune headless tests for open, edit and save, plus screenshots for layout.
+- **UI:** GPUI Kit headless tests for open, edit and save, plus screenshots for layout.
 - **Early VM run, before UI work:** run the converted sample in a disposable Windows VM, plus one with extra paths
   through `Custom.VeloRepack.ExtraPaths`. A failure here can change the upgrade rules.
 - **Final VM run, before calling the first version done:** run a saved collector as
