@@ -12,9 +12,9 @@ object = { version = "0.41.1", default-features = false, features = ["read_core"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 serde_yaml_ng = "0.10.0"
-thiserror = "2.0.27"
-zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
-
-[dev-dependencies]
 sha2 = "0.11.3"
 tempfile = "3.27.0"
+thiserror = "2.0.27"
+ureq = { version = "3.6.1", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }

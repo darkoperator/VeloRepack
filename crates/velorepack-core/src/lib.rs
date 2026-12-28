@@ -1,5 +1,6 @@
 //! Everything VeloRepack does except drawing.
 
+pub mod base;
 pub mod catalog;
 pub mod config;
 pub mod container;
@@ -42,6 +43,23 @@ pub enum Error {
     DuplicateDefinition(String),
     #[error("The file is damaged: {0}.")]
     Damaged(&'static str),
+    #[error("This isn't the official Velociraptor 0.77.6 Windows amd64 exe.")]
+    NotOfficialBase,
+    #[error("The Velociraptor exe does not carry a valid Rapid7 signature.")]
+    BaseSignature,
+    #[error("The stored Velociraptor exe is damaged or was changed. Import or download it again.")]
+    BaseTampered,
+    #[error("The download failed: {0}.")]
+    Download(String),
+    #[error("Cancelled.")]
+    Cancelled,
+    #[error("Windows does not say where to keep app data: LOCALAPPDATA is not set.")]
+    NoAppData,
+    /// Holds the exit code only: the output may contain passwords.
+    #[error("Velociraptor could not read the collector's settings (exit code {0}).")]
+    ShowConfigFailed(i32),
+    #[error("Velociraptor took too long to read the collector's settings.")]
+    ShowConfigTimeout,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
