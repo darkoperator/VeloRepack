@@ -1,5 +1,6 @@
 //! Everything VeloRepack does except drawing.
 
+pub mod catalog;
 pub mod config;
 pub mod container;
 

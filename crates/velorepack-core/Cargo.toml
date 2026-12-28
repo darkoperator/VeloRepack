@@ -9,8 +9,12 @@ csv = "1.4.0"
 flate2 = "1.2.0"
 memchr = "2.8.4"
 object = { version = "0.41.1", default-features = false, features = ["read_core", "pe", "std", "unaligned"] }
-serde = "1.0.230"
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 serde_yaml_ng = "0.10.0"
 thiserror = "2.0.27"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+sha2 = "0.11.3"
+tempfile = "3.27.0"

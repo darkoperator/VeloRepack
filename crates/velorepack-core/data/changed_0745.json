@@ -1,0 +1,25 @@
+{
+  "Demo.Plugins.GUI": [
+    "default of JSONData changed from [] to [\"First\",\"Second\"]"
+  ],
+  "Linux.Applications.Chrome.Extensions": [
+    "default of extensionGlobs changed"
+  ],
+  "Linux.Forensics.Journal": [
+    "default of JournalGlob changed from /{run,var}/log/journal/*/*.journal to /{run,var}/log/journal/*/*.journal{,~}"
+  ],
+  "Windows.Applications.Chrome.Cookies": [
+    "default of cookieGlobs changed"
+  ],
+  "Windows.Applications.Chrome.Extensions": [
+    "default of extensionGlobs changed"
+  ],
+  "Windows.Detection.TemplateInjection": [
+    "default of SearchGlob changed",
+    "default of TemplateFileRegex changed from (document|settings)\\.xml\\.rels$ to \\.xml\\.rels$",
+    "default of TemplateTargetRegex changed from ^(https?|smb|\\\\\\\\|//|mhtml) to ^(https?|smb|\\\\\\\\|//|mhtml|script)"
+  ],
+  "Windows.Detection.Yara.UEFI": [
+    "default of YaraRule changed"
+  ]
+}
