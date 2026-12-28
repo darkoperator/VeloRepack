@@ -196,6 +196,11 @@ impl Catalog {
     }
 }
 
+/// `Name/Source` selects one source of an artifact. The second part keeps its slash.
+pub(crate) fn split_source(name: &str) -> (&str, &str) {
+    name.split_at(name.find('/').unwrap_or(name.len()))
+}
+
 fn shipped<T: serde::de::DeserializeOwned>(file: &str, text: &str) -> T {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("shipped {file}: {e}"))
 }

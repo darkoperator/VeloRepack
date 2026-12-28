@@ -17,8 +17,14 @@ impl Settings {
         let (temp_folder, flags) = split_argv(&argv);
         let has = |flag: &str| flags.contains(&flag);
         let number = |name| c.param_text(name).trim().parse().unwrap_or(0);
-        let mut artifacts = c.artifacts();
         let all_args = c.artifact_args();
+        // The base collects every artifact that `Parameters` names, listed or not.
+        let mut artifacts = c.artifacts();
+        for name in all_args.keys() {
+            if !artifacts.contains(name) {
+                artifacts.push(name.clone());
+            }
+        }
 
         let extra_paths = if artifacts.iter().any(|a| a == EXTRA) {
             string_list(&text(all_args.get(EXTRA).and_then(|a| a.get("Paths"))))
@@ -193,6 +199,22 @@ mod tests {
         assert!(s.limits.verbose && s.limits.require_admin && !s.limits.prompt);
         assert!(!s.limits.delete_on_exit);
         assert!(s.validate().is_empty(), "{:?}", s.validate());
+    }
+
+    #[test]
+    fn artifacts_named_only_in_parameters_are_listed_after_the_others() {
+        let mut c = upgraded();
+        let listed = c.artifacts();
+        let mut args = c.artifact_args();
+        for name in ["Windows.Z", &listed[2], "Windows.A", EXTRA] {
+            args.insert(name.into(), json!({}));
+        }
+        c.set_artifact_args(&args);
+        let expected = [listed, vec!["Windows.Z".into(), "Windows.A".into()]].concat();
+        assert_eq!(read(&c).artifacts, expected);
+
+        c.set_artifacts(&[]);
+        assert!(read(&c).triage.is_some());
     }
 
     #[test]

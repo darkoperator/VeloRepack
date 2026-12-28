@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{FilePolicy, Protection, Settings};
-use crate::catalog::{Catalog, TRIAGE};
+use crate::catalog::{Catalog, TRIAGE, split_source};
 
 /// One line of the summary of what the user changed. Holds no secrets.
 #[derive(Clone, PartialEq, Debug)]
@@ -118,7 +118,12 @@ pub fn changes(before: &Settings, after: &Settings) -> Vec<Change> {
     let artifacts: BTreeSet<&String> = before.args.keys().chain(after.args.keys()).collect();
     let empty = BTreeMap::new();
     for artifact in artifacts {
-        let was = before.args.get(artifact).unwrap_or(&empty);
+        // Removing an artifact has its own line, and what it leaves behind is not saved.
+        if !after.collects(artifact) {
+            continue;
+        }
+        let was = before.args.get(artifact);
+        let was = was.filter(|_| before.collects(artifact)).unwrap_or(&empty);
         let now = after.args.get(artifact).unwrap_or(&empty);
         let names: BTreeSet<&String> = was.keys().chain(now.keys()).collect();
         for name in names {
@@ -224,11 +229,13 @@ fn is_secret(artifact: &str, name: &str) -> bool {
     if NAMES.iter().any(|n| plain.contains(n)) {
         return true;
     }
-    Catalog::builtin().resolve(artifact).is_none_or(|def| {
-        def.params
-            .iter()
-            .any(|p| p.name == name && p.kind == "redacted")
-    })
+    Catalog::builtin()
+        .resolve(split_source(artifact).0)
+        .is_none_or(|def| {
+            def.params
+                .iter()
+                .any(|p| p.name == name && p.kind == "redacted")
+        })
 }
 
 fn list_change(before: &[String], after: &[String]) -> Option<String> {
@@ -274,6 +281,9 @@ mod tests {
             arg(s, "Windows.System.Pslist", "ApiKey", "hunter2");
             arg(s, "Windows.System.Pslist", "my_SECRET_value", "hunter2");
             arg(s, "Custom.Theirs", "Anything", "hunter2");
+            for name in ["Windows.Search.SMBFileFinder", "Custom.Theirs"] {
+                s.artifacts.push(name.into());
+            }
         });
         assert_eq!(Secret::from("hunter2").expose(), "hunter2");
         let mut shown = format!("{after:?} {:?}", after.validate());
@@ -360,6 +370,51 @@ mod tests {
             [("KAPE triage".to_owned(), "removed".to_owned())]
         );
         assert!(details(&without, &before).contains(&("KAPE triage".into(), "added".into())));
+    }
+
+    #[test]
+    fn unticking_is_reported_once() {
+        let name = "Windows.System.Pslist";
+        let entry = |label: &str, detail: &str| (label.to_owned(), detail.to_owned());
+        let ticked = settings(|s| arg(s, name, "ProcessRegex", "a"));
+        for keep_args in [true, false] {
+            let mut unticked = ticked.clone();
+            unticked.artifacts.retain(|a| a != name);
+            if !keep_args {
+                unticked.args.remove(name);
+            }
+            assert_eq!(
+                details(&ticked, &unticked),
+                [entry("Artifacts", &format!("removed {name}"))]
+            );
+            assert_eq!(
+                details(&unticked, &ticked),
+                [
+                    entry("Artifacts", &format!("added {name}")),
+                    entry(&format!("{name}: ProcessRegex"), "set to a")
+                ]
+            );
+        }
+        let with_size = settings(|s| arg(s, TRIAGE, "MaxFileSize", "10"));
+        let mut without = with_size.clone();
+        without.triage = None;
+        without.artifacts.retain(|a| a != TRIAGE);
+        assert_eq!(
+            details(&with_size, &without),
+            [entry("KAPE triage", "removed")]
+        );
+    }
+
+    #[test]
+    fn arguments_of_one_source_are_shown_like_the_artifacts() {
+        let name = "Windows.System.Pslist/Part";
+        let before = settings(|s| s.artifacts.push(name.into()));
+        let mut after = before.clone();
+        arg(&mut after, name, "ProcessRegex", "a");
+        assert_eq!(
+            details(&before, &after),
+            [(format!("{name}: ProcessRegex"), "set to a".to_owned())]
+        );
     }
 
     #[test]

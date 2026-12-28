@@ -21,6 +21,8 @@ use std::fmt;
 
 use serde_json::json;
 
+use crate::catalog::{EXTRA_PATHS_NAME, TRIAGE};
+
 /// A value that is never shown: `Debug` prints `***`.
 #[derive(Clone, PartialEq, Default)]
 pub struct Secret(String);
@@ -115,10 +117,23 @@ pub struct Settings {
     /// Whether `Windows.Triage.Targets` is collected. This, not `artifacts`, decides it.
     pub triage: Option<Triage>,
     pub extra_paths: Vec<String>,
+    /// Every artifact collected, apart from the one behind `extra_paths`.
     pub artifacts: Vec<String>,
-    /// Arguments per artifact, without those held in `triage` and `extra_paths`.
+    /// Arguments per artifact, without those held in `triage` and `extra_paths`. Those of
+    /// artifacts that are not collected are kept here but never saved.
     pub args: BTreeMap<String, BTreeMap<String, String>>,
     pub limits: Limits,
+}
+
+impl Settings {
+    /// Whether the artifact of exactly this name is collected.
+    fn collects(&self, name: &str) -> bool {
+        match name {
+            TRIAGE => self.triage.is_some(),
+            EXTRA_PATHS_NAME => !self.extra_paths.is_empty(),
+            _ => self.artifacts.iter().any(|a| a == name),
+        }
+    }
 }
 
 impl fmt::Debug for Settings {

@@ -5,8 +5,8 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{Notes, Selection, default_of, split_source};
-use crate::catalog::{Catalog, TRIAGE};
+use super::{Notes, Selection, default_of};
+use crate::catalog::{Catalog, TRIAGE, split_source};
 use crate::config::{CollectorConfig, list, name_of, named, text};
 use crate::settings::{normalise_drive, truthy};
 

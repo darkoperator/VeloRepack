@@ -17,7 +17,7 @@ pub use open::{Opened, open_bytes, open_path};
 
 use serde_json::{Map, Value};
 
-use crate::catalog::{ArtifactDef, Catalog, EXTRA_PATHS_NAME, TRIAGE};
+use crate::catalog::{ArtifactDef, Catalog, EXTRA_PATHS_NAME, TRIAGE, split_source};
 use crate::config::{COLLECTOR, CollectorConfig, list, name_of, text};
 
 type Version = (u16, u16, u16);
@@ -405,11 +405,6 @@ fn block_tools(c: &CollectorConfig, cat: &Catalog, notes: &mut Notes) {
 /// but must be embedded.
 fn built_in<'a>(cat: &'a Catalog, name: &str) -> Option<&'a ArtifactDef> {
     cat.resolve(name).filter(|found| found.name != TRIAGE)
-}
-
-/// `Name/Source` selects one source of an artifact. The second part keeps its slash.
-fn split_source(name: &str) -> (&str, &str) {
-    name.split_at(name.find('/').unwrap_or(name.len()))
 }
 
 /// The default of a definition's parameter as text; missing is empty.

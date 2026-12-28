@@ -117,29 +117,13 @@ impl Settings {
             }
         }
 
-        match (&self.triage, &old.triage) {
-            (Some(new), was) => {
-                let was = was.as_ref().map(triage_values);
-                for (i, (name, value)) in HELD.iter().zip(triage_values(new)).enumerate() {
-                    if was.as_ref().is_none_or(|was| was[i] != value) {
-                        object_entry(&mut all, TRIAGE).insert((*name).into(), value.into());
-                    }
+        if let Some(new) = &self.triage {
+            let was = old.triage.as_ref().map(triage_values);
+            for (i, (name, value)) in HELD.iter().zip(triage_values(new)).enumerate() {
+                if was.as_ref().is_none_or(|was| was[i] != value) {
+                    object_entry(&mut all, TRIAGE).insert((*name).into(), value.into());
                 }
             }
-            (None, Some(_)) => {
-                let entry = object_entry(&mut all, TRIAGE);
-                // What `args` still names was put there on purpose.
-                let kept = self.args.get(TRIAGE);
-                for name in HELD {
-                    if kept.is_none_or(|k| !k.contains_key(name)) {
-                        entry.shift_remove(name);
-                    }
-                }
-                if entry.is_empty() {
-                    all.shift_remove(TRIAGE);
-                }
-            }
-            (None, None) => {}
         }
 
         // Leaving the argument out would bring a non-empty default back into effect.
@@ -155,17 +139,17 @@ impl Settings {
         }
 
         if self.extra_paths != old.extra_paths {
-            if self.extra_paths.is_empty() {
-                all.shift_remove(EXTRA);
-            } else {
-                let paths: Vec<String> = self
-                    .extra_paths
-                    .iter()
-                    .map(|p| normalise_extra_path(p))
-                    .collect();
-                object_entry(&mut all, EXTRA).insert("Paths".into(), list_text(&paths).into());
-            }
+            let paths: Vec<String> = self
+                .extra_paths
+                .iter()
+                .map(|p| normalise_extra_path(p))
+                .collect();
+            object_entry(&mut all, EXTRA).insert("Paths".into(), list_text(&paths).into());
         }
+
+        // An artifact named here is collected even if it is not in the artifact list.
+        let untouched = self.extra_paths == old.extra_paths;
+        all.retain(|name, _| self.collects(name) || (name == EXTRA && untouched));
 
         if all != c.artifact_args() {
             c.set_artifact_args(&all);
@@ -487,7 +471,110 @@ mod tests {
         });
         assert!(c.definition(TRIAGE).is_none());
         assert!(!c.artifacts().contains(&TRIAGE.to_owned()));
-        assert_eq!(c.artifact_args()[TRIAGE], json!({"MaxFileSize": "10"}));
+        assert!(!c.artifact_args().contains_key(TRIAGE));
+    }
+
+    /// The fixture with arguments for a listed artifact, one source of an artifact, and an
+    /// artifact that only `Parameters` names, which the base collects all the same.
+    fn with_args() -> CollectorConfig {
+        let mut c = upgraded();
+        let mut names = c.artifacts();
+        names.push(ONE_SOURCE.into());
+        c.set_artifacts(&names);
+        let mut args = c.artifact_args();
+        args.insert(LISTED.into(), json!({"ProcessRegex": "a"}));
+        args.insert(ONE_SOURCE.into(), json!({"Key": "b"}));
+        args.insert(ONLY_ARGS.into(), json!({"Key": "c"}));
+        c.set_artifact_args(&args);
+        c
+    }
+
+    const LISTED: &str = "Windows.System.Pslist";
+    const ONE_SOURCE: &str = "Windows.System.DLLs/Part";
+    const ONLY_ARGS: &str = "Windows.System.TaskScheduler";
+
+    #[test]
+    fn unticked_artifacts_leave_both_lists() {
+        for name in [LISTED, ONE_SOURCE, ONLY_ARGS] {
+            let mut c = with_args();
+            let mut s = read(&c);
+            assert!(s.artifacts.iter().any(|a| a == name), "{name}");
+            s.artifacts.retain(|a| a != name);
+            // Its arguments stay in the settings, for ticking it again.
+            assert!(s.args.contains_key(name));
+            s.apply(&mut c, cat());
+            assert!(!c.artifacts().iter().any(|a| a == name), "{name}");
+            assert!(!c.artifact_args().contains_key(name), "{name}");
+            for other in [LISTED, ONE_SOURCE, ONLY_ARGS] {
+                assert_eq!(c.artifact_args().contains_key(other), other != name);
+                assert_eq!(c.artifacts().iter().any(|a| a == other), other != name);
+            }
+
+            s.artifacts.push(name.into());
+            s.apply(&mut c, cat());
+            assert_eq!(c.artifact_args()[name], with_args().artifact_args()[name]);
+            assert!(c.artifacts().iter().any(|a| a == name));
+        }
+    }
+
+    #[test]
+    fn one_source_and_the_whole_artifact_are_separate() {
+        let mut c = with_args();
+        let mut s = read(&c);
+        s.artifacts.retain(|a| a != "Windows.System.DLLs");
+        s.apply(&mut c, cat());
+        assert!(c.artifacts().iter().any(|a| a == ONE_SOURCE));
+        assert_eq!(c.artifact_args()[ONE_SOURCE], json!({"Key": "b"}));
+    }
+
+    #[test]
+    fn arguments_of_unticked_artifacts_are_never_written() {
+        let mut c = with_args();
+        let mut s = read(&c);
+        s.artifacts.retain(|a| a != LISTED);
+        arg(&mut s, LISTED, "ProcessRegex", "edited");
+        arg(&mut s, "Windows.Sys.Users", "Key", "never selected");
+        s.apply(&mut c, cat());
+        assert!(!c.artifact_args().contains_key(LISTED));
+        assert!(!c.artifact_args().contains_key("Windows.Sys.Users"));
+    }
+
+    #[test]
+    fn unrelated_edits_leave_the_selection_as_stored() {
+        let mut c = with_args();
+        // Spaced differently from how this app writes it.
+        for name in ["Artifacts", "Parameters"] {
+            let stored: Value = serde_json::from_str(&c.param_text(name)).unwrap();
+            c.set_param(name, serde_json::to_string_pretty(&stored).unwrap().into());
+        }
+        let before = c.clone();
+        let mut s = read(&c);
+        s.apply(&mut c, cat());
+        assert!(c == before);
+        s.output_folder = r"D:\Out".into();
+        s.apply(&mut c, cat());
+        for name in ["Artifacts", "Parameters"] {
+            assert_eq!(c.param(name), before.param(name));
+        }
+    }
+
+    #[test]
+    fn extra_paths_named_only_in_parameters_are_editable() {
+        let mut c = upgraded();
+        c.put_definition(extra_paths_definition());
+        let mut args = c.artifact_args();
+        args.insert(EXTRA.into(), json!({"Paths": r#"["D:\\a.txt"]"#}));
+        c.set_artifact_args(&args);
+        let before = c.clone();
+        let mut s = read(&c);
+        assert_eq!(s.extra_paths, [r"D:\a.txt"]);
+        assert!(!s.artifacts.iter().any(|a| a == EXTRA));
+        assert!(!s.args.contains_key(EXTRA));
+        s.apply(&mut c, cat());
+        assert!(c == before);
+        s.extra_paths.clear();
+        s.apply(&mut c, cat());
+        assert!(!c.artifact_args().contains_key(EXTRA));
     }
 
     #[test]
@@ -517,6 +604,9 @@ mod tests {
     #[test]
     fn extra_paths_add_and_remove_artifact() {
         let mut c = upgraded();
+        let mut names = c.artifacts();
+        names.push("Windows.Search.FileFinder".into());
+        c.set_artifacts(&names);
         let mut args = c.artifact_args();
         args.insert(
             "Windows.Search.FileFinder".into(),

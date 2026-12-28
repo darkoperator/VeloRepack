@@ -330,6 +330,7 @@ mod tests {
         let mut artifacts = c.artifacts();
         artifacts.retain(|a| a != TRIAGE);
         c.set_artifacts(&artifacts);
+        c.set_artifact_args(&serde_json::Map::new());
         let mut s = read(&c);
         s.set_iis(true, cat());
         s.apply(&mut c, cat());
