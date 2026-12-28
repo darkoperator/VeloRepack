@@ -49,8 +49,11 @@ pub enum Error {
     BaseSignature,
     #[error("The stored Velociraptor exe is damaged or was changed. Import or download it again.")]
     BaseTampered,
+    /// Fixed text only: addresses and server answers may hold credentials.
     #[error("The download failed: {0}.")]
-    Download(String),
+    Download(&'static str),
+    #[error("The download failed: the server answered with HTTP status {0}.")]
+    DownloadStatus(u16),
     #[error("Cancelled.")]
     Cancelled,
     #[error("Windows does not say where to keep app data: LOCALAPPDATA is not set.")]

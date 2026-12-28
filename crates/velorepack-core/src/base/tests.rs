@@ -115,7 +115,8 @@ fn import_reports_missing_and_locked_files() {
     assert!(matches!(store.import(&path), Err(Error::Io(_))));
     let _writer = File::create(&path).unwrap();
     match store.import(&path) {
-        Err(Error::Io(e)) => assert!(e.to_string().contains("being used"), "{e}"),
+        // ERROR_SHARING_VIOLATION; the message itself is in the language of Windows.
+        Err(Error::Io(e)) => assert_eq!(e.raw_os_error(), Some(32)),
         other => panic!("expected an I/O error, got {other:?}"),
     }
 }

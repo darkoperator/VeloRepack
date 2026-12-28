@@ -82,28 +82,45 @@ pub(super) fn fetch(
     }
     if hex(&hasher.finalize()) != sha256 {
         return Err(Error::Download(
-            "the file received is not the official release".to_owned(),
+            "the file received is not the official release",
         ));
     }
     Ok(())
 }
 
 fn too_large() -> Error {
-    Error::Download("the file is larger than the official release".to_owned())
+    Error::Download("the file is larger than the official release")
 }
 
-/// Says what went wrong without repeating addresses, which may hold access tokens.
+/// Says what went wrong in fixed words. The HTTP crate's own text is never passed on: it
+/// can repeat a redirect address with an access token, or what a proxy answered.
 fn failure(error: ureq::Error) -> Error {
+    use ureq::Error as E;
     Error::Download(match error {
-        ureq::Error::StatusCode(code) => format!("the server answered with HTTP status {code}"),
-        ureq::Error::Timeout(_) => "the server took too long to answer".to_owned(),
-        ureq::Error::HostNotFound => "the server's address could not be found".to_owned(),
-        ureq::Error::RequireHttpsOnly(_) => "the address does not use HTTPS".to_owned(),
-        ureq::Error::BadUri(_) => "the server sent an invalid address".to_owned(),
-        ureq::Error::Io(e) if e.kind() == ErrorKind::UnexpectedEof => {
-            "the connection closed before the file was complete".to_owned()
+        E::StatusCode(code) => return Error::DownloadStatus(code),
+        E::Timeout(_) => "the connection timed out",
+        E::HostNotFound => "the server's address could not be found",
+        E::RequireHttpsOnly(_) => "the address does not use HTTPS",
+        E::BadUri(_) | E::RedirectFailed | E::TooManyRedirects => {
+            "the server redirected to an address that could not be used"
         }
-        other => other.to_string(),
+        E::InvalidProxyUrl | E::ConnectProxyFailed(_) => {
+            "the proxy could not be used. Check the Windows proxy settings"
+        }
+        E::Tls(_) | E::TlsRequired | E::NativeTls(_) | E::Pem(_) | E::Der(_) => {
+            "a secure connection could not be made"
+        }
+        E::ConnectionFailed => "could not connect to the server",
+        E::Io(e) => match e.kind() {
+            ErrorKind::UnexpectedEof => "the connection closed before the file was complete",
+            ErrorKind::TimedOut => "the connection timed out",
+            ErrorKind::ConnectionRefused
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::HostUnreachable => "could not connect to the server",
+            _ => "the connection failed",
+        },
+        // Includes a malformed redirect, which the crate reports as a protocol error.
+        _ => "the server sent an answer or redirect that could not be understood",
     })
 }
 
@@ -115,6 +132,7 @@ pub(super) mod tests {
     use std::net::TcpListener;
     use std::thread::{self, JoinHandle};
 
+    use ureq::Proxy;
     use ureq::unversioned::resolver::DefaultResolver;
     use ureq::unversioned::transport::{
         Buffers, ConnectionDetails, Connector, NextTimeout, TcpConnector, Transport,
@@ -174,7 +192,7 @@ pub(super) mod tests {
         Ok(got)
     }
 
-    fn reason(result: Result<Vec<u8>, Error>) -> String {
+    fn reason(result: Result<Vec<u8>, Error>) -> &'static str {
         match result {
             Err(Error::Download(reason)) => reason,
             other => panic!("expected a download error, got {other:?}"),
@@ -242,8 +260,9 @@ pub(super) mod tests {
         let (address, _server) =
             serve(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec());
         let url = format!("http://{address}/");
-        let reason = reason(fetch_all(&local_agent(), &url, "", 100));
-        assert!(reason.contains("404"), "{reason}");
+        let error = fetch_all(&local_agent(), &url, "", 100).unwrap_err();
+        assert!(matches!(error, Error::DownloadStatus(404)));
+        assert!(error.to_string().contains("404"));
     }
 
     #[test]
@@ -342,5 +361,77 @@ pub(super) mod tests {
         let reason = reason(fetch_all(&agent, &format!("https://{address}/"), "", 100));
         assert!(reason.contains("HTTPS"), "{reason}");
         assert_untouched(&listener);
+    }
+
+    const SECRET: &str = "s3ntinel";
+
+    /// Fails if any text reachable from the error holds `SECRET`.
+    fn assert_no_secret(error: &Error) {
+        let mut next: Option<&dyn std::error::Error> = Some(error);
+        while let Some(error) = next {
+            let text = format!("{error} {error:?} {error:#?}");
+            assert!(!text.contains(SECRET), "{text}");
+            next = error.source();
+        }
+    }
+
+    #[test]
+    fn errors_never_repeat_a_redirect_address() {
+        let mut not_utf8 = format!("https://127.0.0.1/?token={SECRET}").into_bytes();
+        not_utf8.push(0xff);
+        for location in [
+            not_utf8,
+            format!("https://[{SECRET}").into_bytes(),
+            format!("nonsense://user:{SECRET}@127.0.0.1/").into_bytes(),
+            // Nothing listens on port 1.
+            format!("http://user:{SECRET}@127.0.0.1:1/?token={SECRET}").into_bytes(),
+        ] {
+            let mut response = b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\nLocation: ".to_vec();
+            response.extend(&location);
+            response.extend(b"\r\n\r\n");
+            let (address, server) = serve(response);
+            let url = format!("http://{address}/");
+            let error = fetch_all(&local_agent(), &url, "", 100).unwrap_err();
+            server.join().unwrap();
+            assert!(matches!(error, Error::Download(_)), "{error:?}");
+            assert_no_secret(&error);
+        }
+
+        // Refused by the production agent before it connects.
+        let url = format!("http://user:{SECRET}@127.0.0.1:1/?token={SECRET}");
+        assert_no_secret(&fetch_all(&agent(), &url, "", 100).unwrap_err());
+    }
+
+    #[test]
+    fn errors_never_repeat_the_proxy_or_its_answer() {
+        let answers = [
+            format!("HTTP/1.1 407 {SECRET}\r\nX-Note: {SECRET}\r\nContent-Length: 0\r\n\r\n"),
+            format!("{SECRET} is not HTTP\r\n\r\n"),
+        ];
+        for answer in answers {
+            let (address, server) = serve(answer.into_bytes());
+            let proxy = Proxy::new(&format!("http://user:{SECRET}@{address}")).unwrap();
+            let agent = config().proxy(Some(proxy)).build().into();
+            let error = fetch_all(&agent, "https://127.0.0.1:1/", "", 100).unwrap_err();
+            assert!(server.join().unwrap().starts_with("CONNECT "));
+            assert!(matches!(error, Error::Download(_)), "{error:?}");
+            assert_no_secret(&error);
+        }
+    }
+
+    /// ureq's own text for these is not fixed, whatever put the secret there.
+    #[test]
+    fn errors_never_repeat_text_from_the_http_crate() {
+        let secret = || SECRET.to_owned();
+        for error in [
+            ureq::Error::BadUri(secret()),
+            ureq::Error::RequireHttpsOnly(secret()),
+            ureq::Error::ConnectProxyFailed(secret()),
+            ureq::Error::Io(io::Error::other(secret())),
+            ureq::Error::Io(io::Error::new(ErrorKind::UnexpectedEof, secret())),
+            ureq::Error::Other(secret().into()),
+        ] {
+            assert_no_secret(&failure(error));
+        }
     }
 }
