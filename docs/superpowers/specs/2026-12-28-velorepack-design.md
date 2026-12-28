@@ -37,7 +37,6 @@ These are quick per-case tweaks, so they sit on the main screen. This is not a f
 - Collectors with bundled third-party tools (detected and refused, see Errors)
 - Writing or editing VQL, or importing arbitrary custom artifacts
 - Code signing. Output is unsigned in effect, and the app says so.
-- Changing the upload destination. An existing cloud destination is preserved, not edited.
 - Running collectors or processing their results
 
 ## Anti-goals
@@ -128,6 +127,30 @@ One window, with collapsible sections. Files can also be dropped on the window.
 | Extra paths | A small embedded artifact, `Custom.VeloRepack.ExtraPaths`, that calls the built-in `Windows.Search.FileFinder` with one glob per path and upload on. Added with the first path and removed with the last. |
 | File policy | `CollectionPolicy`: All files, Skip signed executables, or Hashes only |
 | Slow searches | On writes `DropVerySlowRules` = `N`; off writes `Y` |
+
+### Upload destination
+
+Decided 2026-12-28: the user can choose any destination the base's `Server.Utils.CreateCollector` offers. The app
+uses that release's query for the choice and writes `target_args`. Field names and required fields come from its
+`SpecSchema`; unknown fields of an opened collector are kept while its destination stays the same.
+
+| Destination | `target_args` (required in bold) |
+|---|---|
+| Local zip | none |
+| Amazon S3 or compatible | **bucket**, credentialsKey, credentialsSecret, credentialsToken, region, endpoint, s3UploadRoot, serverSideEncryption, kmsEncryptionKey, noverifycert |
+| Google Cloud Storage | **bucket**, **GCSKey** (service account JSON) |
+| Azure | **sas_url** |
+| SMB share | **server_address**, **username**, **password** |
+| SFTP | **endpoint**, **user**, **privatekey**, path, hostkey |
+| WebDAV | **url**, basic_auth_user, basic_auth_password, user_agent |
+
+- Every credential is masked, kept out of summaries, and carries this warning: anyone holding the collector can recover
+  it, so use an account that can only upload and that expires.
+- The zip is written to the target first, so it needs the space even when uploading. A failed upload leaves the
+  zip there, unless "Delete the output when done" is on: that deletes it even if the upload failed. The app
+  warns when both are on.
+- The app never contacts a destination. It checks the form of the fields, not whether they work.
+- Destinations that were not tested with a real upload are named as such in the README.
 
 Extra paths apply exactly as typed and ignore the Drives setting. For an entry ending in `\`, the app adds
 `**` and shows the result. Custom IIS log folders are extra paths.

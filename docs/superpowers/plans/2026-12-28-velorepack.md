@@ -408,6 +408,29 @@ Element ids: `artifacts`, `artifact-search`, `artifact:<name>`, `param:<artifact
 - [ ] **Step 2:** Run, expect failure. **Step 3:** Implement. Recalculate space on a background task, latest result wins. Nothing is downloaded until the user presses Download. **Step 4:** Run, expect pass; repeat the image check.
 - [ ] **Step 5:** Commit: `feat(ui): save flow and base setup`.
 
+### Task 11b: Upload destinations
+
+Added 2026-12-28 at the user's request. Spec: "Upload destination".
+
+**Files:** Create core `src/settings/upload.rs`, app `src/view/upload.rs`; modify `settings/{mod,read,apply,validate,changes}.rs`, `state.rs`, `view/mod.rs`, `examples/convert.rs`.
+
+**Interfaces - Produces:**
+```rust
+pub struct Upload { pub destination: Destination, pub args: BTreeMap<String, String> }   // Settings::upload; Debug prints the destination and field names only
+pub struct UploadField { pub name: &'static str, pub label: &'static str, pub required: bool, pub secret: bool, pub multiline: bool, pub boolean: bool }
+pub fn upload_fields(d: Destination) -> &'static [UploadField];
+// Field gains Upload(&'static str) for problems
+```
+
+Element ids: `upload`, `upload:<field>`. The section "Upload destination" sits with the detail sections and shows the destination in its header.
+
+- [ ] **Step 1: Write failing core tests:** `reads_each_destination` (the base query of each of the 7, and an older release's); `unchanged_destination_is_byte_identical` (including unknown fields and non-string values); `switching_uses_the_base_query_and_only_its_fields`; `switching_back_restores_the_original_args`; `required_fields_block`; `field_forms` (sas_url and url need https or http and a host; http warns; server_address is `\\server\share`; endpoint for SFTP is host:port; GCSKey parses as JSON with project_id; privatekey is PEM, and one with a passphrase is refused if it can be recognised; S3 needs key and secret together); `delete_when_done_with_upload_warns`; `upload_without_zip_protection_warns`; `empty_hostkey_warns` (the server's identity isn't checked); `noverifycert_warns`; `secrets_never_in_debug_changes_or_problems`.
+- [ ] **Step 2: Write failing UI tests:** `destination_shows_its_fields`; `secret_fields_masked`; `credential_warning_visible`; `view_only_disables_upload`; `destination_in_save_dialog` (its name, never a credential).
+- [ ] **Step 3:** Run, expect failure. **Step 4:** Implement. **Step 5:** Extend the ignored real-exe test: one save per destination with awkward characters in every field, each read back identically by the official exe.
+- [ ] **Step 6:** `convert` gains `--upload <type>` with `target_args` as JSON on stdin, for the VM test. Never credentials on the command line.
+- [ ] **Step 7:** Repeat the image check. Commit: `feat: upload destinations`.
+- [ ] **Step 8 (controller):** in the VM run, upload to an SMB share and an SFTP server on test VMs, and to local stand-ins for the others where practical. Record which were tested.
+
 ### Task 12: Release build and final check
 
 **Files:** Create `README.md`; modify `crates/velorepack/src/main.rs` (`windows_subsystem = "windows"`, icon, version resource).
