@@ -1,0 +1,12 @@
+[package]
+name = "velorepack-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+csv = "1.4.0"
+flate2 = "1.2.0"
+memchr = "2.8.4"
+thiserror = "2.0.27"
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
