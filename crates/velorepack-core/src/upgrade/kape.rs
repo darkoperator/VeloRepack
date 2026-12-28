@@ -546,13 +546,20 @@ mod tests {
             json!(""),
             json!(false),
             json!(0),
-            json!(-1),
             json!(null),
         ] {
             let (c, notes) = kape(json!({"KapeTriage": off, "NoSuch": off}));
             assert!(triage_list(&c, "Targets").is_empty(), "{off}");
             assert!(!format!("{notes:?}").contains("NoSuch"), "{off}");
             assert!(!has(&notes, "kape-ignored-options"));
+        }
+    }
+
+    #[test]
+    fn numbers_are_on_above_zero() {
+        for (number, on) in [(json!(2), 1), (json!(0.5), 1), (json!(-1), 0)] {
+            let (c, _) = kape(json!({"KapeTriage": number}));
+            assert_eq!(triage_list(&c, "Targets").len(), on, "{number}");
         }
     }
 
