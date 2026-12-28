@@ -1,3 +1,5 @@
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 
 use super::super::fixtures::{PEM, cat, private_key, read, upgraded};
@@ -39,6 +41,17 @@ fn gcs_key() -> String {
     json!({"type": "service_account", "project_id": "p", "private_key": SECRET}).to_string()
 }
 
+/// A made-up host key: its type, then a value of 32 bytes, each behind its length.
+fn key_blob(kind: &str) -> Vec<u8> {
+    let parts = [kind.as_bytes(), &[7; 32]];
+    let part = |part: &[u8]| [&(part.len() as u32).to_be_bytes(), part].concat();
+    parts.map(part).concat()
+}
+
+fn host_key(kind: &str) -> String {
+    format!("{kind} {}", BASE64_STANDARD.encode(key_blob(kind)))
+}
+
 /// Arguments that are complete and well formed, with every field given.
 fn complete(destination: Destination) -> Vec<(&'static str, String)> {
     let all: &[(&str, &str)] = match destination {
@@ -67,7 +80,7 @@ fn complete(destination: Destination) -> Vec<(&'static str, String)> {
             ("user", "up"),
             ("privatekey", "key"),
             ("path", "/in"),
-            ("hostkey", "AAAA"),
+            ("hostkey", "key"),
         ],
         Destination::WebDav => &[
             ("url", "https://dav.example.com/in"),
@@ -79,6 +92,7 @@ fn complete(destination: Destination) -> Vec<(&'static str, String)> {
     let value = |name: &str, value: &str| match name {
         "GCSKey" => gcs_key(),
         "privatekey" => private_key("OPENSSH PRIVATE KEY"),
+        "hostkey" => host_key("ssh-ed25519"),
         _ => value.to_owned(),
     };
     all.iter().map(|(n, v)| (*n, value(n, v))).collect()
@@ -441,7 +455,14 @@ fn field_forms() {
         }
     }
 
-    for value in [r"\\srv\share", r"\\10.0.0.1:445\up$", r"\\srv\a share"] {
+    for value in [
+        r"\\srv\share",
+        r"\\srv:445\share",
+        r"\\10.0.0.1:445\up$",
+        r"\\srv\a share",
+        r"\\srv\share\sub",
+        r"\\srv:445\share\a folder\sub.2",
+    ] {
         assert_eq!(with_value(Smb, "server_address", value), FINE, "{value}");
     }
     for value in [
@@ -449,7 +470,14 @@ fn field_forms() {
         r"\\srv",
         r"\\srv\",
         r"\\\share",
-        r"\\srv\share\sub",
+        r"\\srv\share\",
+        r"\\srv\share\\sub",
+        r"\\srv\share\sub\",
+        r"\\srv\share\..\sub",
+        r"\\srv\share\a:b",
+        r"\\srv\share/sub",
+        r"\\srv:0\share",
+        r"\\srv:x\share",
         "//srv/share",
         r"C:\share",
         r"\\srv\a|b",
@@ -587,6 +615,27 @@ fn a_malformed_value_the_collector_came_with_only_warns() {
 }
 
 #[test]
+fn what_never_works_only_warns_if_the_collector_came_with_it() {
+    for (destination, name) in [
+        (Destination::Sftp, "hostkey"),
+        (Destination::Smb, "username"),
+        (Destination::Smb, "server_address"),
+    ] {
+        let mut args = Map::new();
+        for (name, value) in complete(destination) {
+            args.insert(name.into(), value.into());
+        }
+        args.insert(name.into(), "//a:b c".into());
+        let before = read(&collector(destination, args_text(args.into())));
+        let check = |now: &Settings| found(now, &before, Field::Upload(name));
+        assert!(matches!(check(&before)[..], [(false, _)]), "{name}");
+        let mut s = before.clone();
+        s.set_upload_arg(&before, name, "//a:b d");
+        assert!(matches!(check(&s)[..], [(true, _)]), "{name}");
+    }
+}
+
+#[test]
 fn delete_when_done_with_upload_warns() {
     let warning = (
         false,
@@ -620,7 +669,72 @@ fn upload_without_zip_protection_warns() {
 #[test]
 fn empty_hostkey_warns() {
     assert_eq!(with_value(Destination::Sftp, "hostkey", ""), WARNS);
-    assert_eq!(with_value(Destination::Sftp, "hostkey", "AAAA"), FINE);
+}
+
+/// Velociraptor compares the whole text, so anything else than `<type> <base64>` never matches.
+#[test]
+fn hostkey_forms() {
+    let check = |value: &str| with_value(Destination::Sftp, "hostkey", value);
+    for kind in [
+        "ssh-ed25519",
+        "ssh-rsa",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+    ] {
+        assert_eq!(check(&host_key(kind)), FINE, "{kind}");
+    }
+    let key = host_key("ssh-ed25519");
+    let base64 = key.split_once(' ').unwrap().1;
+    let encoded = |blob: &[u8]| format!("ssh-ed25519 {}", BASE64_STANDARD.encode(blob));
+    let blob = key_blob("ssh-ed25519");
+    for value in [
+        format!("sftp.example.com {key}"),
+        format!("[sftp.example.com]:2222 {key}"),
+        format!("{key} root@srv"),
+        format!(" {key}"),
+        format!("{key} "),
+        format!("{key}\n"),
+        key.replace(' ', "  "),
+        key.replace(' ', "\t"),
+        " ".into(),
+        base64.into(),
+        "ssh-ed25519".into(),
+        "ssh-ed25519 ".into(),
+        "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into(),
+        "MD5:16:27:ac:a5:76:28:2d:36:63:1b:56:4d:eb:df:a6:48".into(),
+        // Without its padding.
+        host_key("ssh-rsa").trim_end_matches('=').into(),
+        format!("ssh-ed25519 {base64}*"),
+        // The type in front must be the one inside.
+        format!("ssh-rsa {base64}"),
+        // How servers sign with an RSA key, not a type of key.
+        host_key("rsa-sha2-256"),
+        host_key("made-up"),
+        // Cut off, or with more behind it.
+        encoded(&blob[..blob.len() - 1]),
+        encoded(&blob[..4 + "ssh-ed25519".len()]),
+        encoded(&blob[..3]),
+        encoded(&[&blob[..], &[0]].concat()),
+        encoded(&[0xff; 8]),
+    ] {
+        assert_eq!(check(&value), BLOCKS, "{value:?}");
+    }
+}
+
+/// Velociraptor puts a colon between name and password, and splits at the first one.
+#[test]
+fn an_smb_user_name_has_no_colon() {
+    let check = |value: &str| with_value(Destination::Smb, "username", value);
+    for value in ["up", r"DOM\up", "up@example.com"] {
+        assert_eq!(check(value), FINE, "{value}");
+    }
+    for value in ["a:b", ":up", "up:"] {
+        assert_eq!(check(value), BLOCKS, "{value}");
+    }
+    // Only SMB joins them.
+    let sftp = with_value(Destination::Sftp, "user", "a:b");
+    assert_eq!(sftp, FINE);
 }
 
 #[test]
@@ -646,7 +760,7 @@ fn changes_name_the_destination_and_each_field() {
             "Upload: User name: set to up",
             "Upload: Private key: set",
             "Upload: Folder: set to /in",
-            "Upload: Host key: set to AAAA",
+            &format!("Upload: Host key: set to {}", host_key("ssh-ed25519")),
         ]
     );
     assert_eq!(

@@ -146,6 +146,10 @@ uses that release's query for the choice and writes `target_args`. Field names a
 
 - Every credential is masked, kept out of summaries, and carries this warning: anyone holding the collector can recover
   it, so use an account that can only upload and that expires.
+- SMB `server_address` is `\\server\share`, with an optional port (`\\server:445\share`) and folders below the share.
+  Velociraptor doesn't create the folders, and it can't log in with a user name that contains a colon.
+- SFTP `hostkey` must be exactly `<key type> <base64>`: Velociraptor compares the whole text. The app refuses a line from
+  `known_hosts` or a `.pub` file and says what to remove. Without a host key, the server isn't checked.
 - The zip is written to the target first, so it needs the space even when uploading. A failed upload leaves the
   zip there, unless "Delete the output when done" is on: that deletes it even if the upload failed. The app
   warns when both are on.

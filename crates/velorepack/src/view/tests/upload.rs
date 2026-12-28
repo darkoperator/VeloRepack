@@ -238,3 +238,25 @@ fn view_only_disables_upload(cx: &mut TestAppContext) {
     ui.state(|app| app.set_upload_arg("user", "x"));
     assert_eq!(ui.upload_value("user"), "up");
 }
+
+#[gpui_kit::test]
+fn forms_that_velociraptor_needs_are_said_beside_the_field(cx: &mut TestAppContext) {
+    let mut ui = Ui::tall(cx, (0, 74, 5));
+    ui.upload_to(Destination::Smb);
+    assert!(ui.shows("A folder below the share must already exist."));
+    ui.type_into(id("server_address"), r"\\srv:445\share\in\new");
+    ui.type_into(id("username"), "up");
+    ui.type_into(id("password"), SECRET);
+    assert!(ui.can_save());
+    ui.type_into(id("username"), ":");
+    assert!(!ui.can_save());
+
+    ui.upload_to(Destination::Sftp);
+    assert!(ui.shows("The key type and the key, with one space between them and nothing else."));
+    ui.state(|app| app.set_upload_file("privatekey", Ok(key())));
+    ui.type_into(id("endpoint"), "srv:22");
+    ui.type_into(id("user"), "up");
+    assert!(ui.can_save());
+    ui.type_into(id("hostkey"), "srv ssh-ed25519 AAAA");
+    assert!(!ui.can_save());
+}

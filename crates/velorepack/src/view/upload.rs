@@ -156,10 +156,21 @@ fn example(destination: Destination, field: &str) -> &'static str {
         (_, "server_address") => r"\\server\share",
         (Destination::Sftp, "endpoint") => "sftp.example.com:22",
         (_, "path") => "/uploads",
-        (_, "hostkey") => "The server's public key",
+        (_, "hostkey") => "ssh-ed25519 AAAA…",
         (_, "url") => "https://dav.example.com/uploads",
         (_, "user_agent") => "Optional",
         _ => "",
+    }
+}
+
+/// What the user must know about a field beyond its problems.
+fn hint(field: &str) -> Option<&'static str> {
+    match field {
+        "server_address" => Some("A folder below the share must already exist."),
+        "hostkey" => {
+            Some("The key type and the key, with one space between them and nothing else.")
+        }
+        _ => None,
     }
 }
 
@@ -298,6 +309,13 @@ impl AppState {
                     })
                     .disabled(locked),
             )
+            .children(hint(name).map(|text| {
+                muted(text, cx)
+                    .id(id(&format!("{name}:hint")))
+                    .test_support()
+                    .role(Role::Status)
+                    .aria_label(text)
+            }))
             .when(hidden && !field.secret, |this| {
                 this.child(muted("Hidden, because it can hold credentials.", cx))
             })

@@ -9,6 +9,7 @@ publish = false
 test-support = []
 
 [dependencies]
+base64 = "0.23.1"
 csv = "1.4.0"
 flate2 = "1.2.0"
 memchr = "2.8.4"

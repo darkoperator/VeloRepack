@@ -1,5 +1,7 @@
 //! What the arguments of an upload must look like. Nothing is contacted to check them.
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::Value;
 
 use super::{Upload, UploadField};
@@ -26,7 +28,15 @@ pub(super) fn fault(
         (Destination::Sftp, "endpoint") => (!host(value).is_some_and(|port| port.is_some()))
             .then_some("Enter the server and its port, such as sftp.example.com:22."),
         (_, "server_address") => (!is_share(value))
-            .then_some(r"Enter the share as \\server\share, without a folder below it."),
+            .then_some(r"Enter the share as \\server\share or \\server\share\folder."),
+        // It joins user name and password with a colon and splits them at the first one.
+        (Destination::Smb, "username") => value
+            .contains(':')
+            .then_some("Velociraptor can't log in with a user name that contains a colon."),
+        (_, "hostkey") => (!is_host_key(value)).then_some(
+            "Enter only the key type and the whole key, such as \"ssh-ed25519 AAAA…\". Remove any host \
+             name before them and any comment after them. A fingerprint doesn't work.",
+        ),
         (_, "GCSKey") => (!is_service_account(value)).then_some(
             "This is not a service account key. Choose the JSON file from Google Cloud, which \
              has a project_id.",
@@ -100,17 +110,52 @@ fn host(text: &str) -> Option<Option<u16>> {
     is_name.then_some(port)
 }
 
+/// Whether it is `\\server\share`, with or without a port and folders below the share.
 fn is_share(value: &str) -> bool {
     let parts = value.strip_prefix(r"\\").map(|v| v.split_once('\\'));
-    let Some(Some((server, share))) = parts else {
+    let Some(Some((server, path))) = parts else {
         return false;
     };
     let is_name = |name: &str| {
         !name.is_empty()
-            && !name.contains(['\\', '/', '*', '?', '"', '<', '>', '|'])
+            && ![".", ".."].contains(&name)
+            && !name.contains(['/', ':', '*', '?', '"', '<', '>', '|'])
             && !name.contains(char::is_control)
     };
-    is_name(share) && is_name(server) && host(server).is_some()
+    path.split('\\').all(is_name) && host(server).is_some()
+}
+
+/// Whether it is `<key type> <base64>` and nothing else. Velociraptor compares the whole text
+/// with what the server sends, so any other form never matches.
+fn is_host_key(value: &str) -> bool {
+    const TYPES: [&str; 6] = [
+        "ssh-ed25519",
+        "ssh-rsa",
+        "ssh-dss",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+    ];
+    let Some((kind, key)) = value.split_once(' ').filter(|(k, _)| TYPES.contains(k)) else {
+        return false;
+    };
+    // This refuses blanks, and base64 that Velociraptor would write differently.
+    let blob = BASE64_STANDARD.decode(key).ok();
+    let parts = blob.as_deref().and_then(key_parts);
+    parts.is_some_and(|parts| parts.len() > 1 && parts[0] == kind.as_bytes())
+}
+
+/// Splits a public key into its parts, each of which comes behind its length. `None` if it was
+/// cut off.
+fn key_parts(mut blob: &[u8]) -> Option<Vec<&[u8]>> {
+    let mut parts = Vec::new();
+    while !blob.is_empty() {
+        let (len, rest) = blob.split_first_chunk::<4>()?;
+        let (part, rest) = rest.split_at_checked(u32::from_be_bytes(*len) as usize)?;
+        parts.push(part);
+        blob = rest;
+    }
+    Some(parts)
 }
 
 fn is_service_account(value: &str) -> bool {

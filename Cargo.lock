@@ -7796,6 +7796,7 @@ dependencies = [
 name = "velorepack-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "csv",
  "flate2",
  "memchr",

@@ -291,7 +291,12 @@ pub(super) fn check(now: &Settings, before: &Settings, add: &mut impl FnMut(Fiel
     for field in upload_fields(destination) {
         let here = Field::Upload(field.name);
         let value = upload.value(field.name);
-        if value.trim().is_empty() {
+        // Blanks as a host key are no missing key but one that never matches.
+        let is_missing = match field.name {
+            "hostkey" => value.is_empty(),
+            _ => value.trim().is_empty(),
+        };
+        if is_missing {
             if field.required {
                 add(here, true, &format!("{} is required.", field.label));
             }
