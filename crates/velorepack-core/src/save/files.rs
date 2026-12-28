@@ -72,12 +72,21 @@ pub(super) fn publish(
             Aside::Nothing => cause,
             // `dest` was not touched.
             Aside::Linked => discard(&previous, cause),
-            Aside::Moved => put_back(&previous, dest, cause, rename_new),
+            Aside::Moved => match patiently(|| rename_new(&previous, dest)) {
+                Ok(()) => cause,
+                Err(_) => not_restored(previous, dest, cause),
+            },
         });
     }
     match (check(), aside) {
-        (Err(cause), Aside::Nothing) => Err(cause),
-        (Err(cause), _) => Err(put_back(&previous, dest, cause, |a, b| fs::rename(a, b))),
+        (Err(cause), Aside::Nothing) => Err(unconfirmed(dest, cause)),
+        (Err(cause), _) => Err(match patiently(|| fs::rename(&previous, dest)) {
+            Ok(()) => Error::Restored {
+                path: dest.into(),
+                cause: Box::new(cause),
+            },
+            Err(_) => not_restored(previous, dest, unconfirmed(dest, cause)),
+        }),
         (Ok(()), Aside::Nothing) => Ok(None),
         (Ok(()), _) => {
             let gone = match patiently(|| fs::remove_file(&previous)) {
@@ -115,17 +124,21 @@ fn set_aside(
     }
 }
 
-fn put_back(
-    previous: &Path,
-    dest: &Path,
-    cause: Error,
-    rename: impl Fn(&Path, &Path) -> io::Result<()>,
-) -> Error {
-    match patiently(|| rename(previous, dest)) {
-        Ok(()) => cause,
-        Err(_) => Error::NotRestored {
+fn not_restored(previous: PathBuf, dest: &Path, cause: Error) -> Error {
+    Error::NotRestored {
+        path: dest.into(),
+        previous,
+        cause: Box::new(cause),
+    }
+}
+
+/// Adds to the failure of the last check that the new file is still at `dest`, unless it is
+/// certainly gone. It is not deleted: it may be another program's by now.
+fn unconfirmed(dest: &Path, cause: Error) -> Error {
+    match fs::symlink_metadata(dest) {
+        Err(e) if e.kind() == ErrorKind::NotFound => cause,
+        _ => Error::Unconfirmed {
             path: dest.into(),
-            previous: previous.into(),
             cause: Box::new(cause),
         },
     }
@@ -152,7 +165,11 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
 
 /// Checks that the saved file is there, as antivirus may act only once it has its final name.
 pub(super) fn confirm(path: &Path, sha256: &str) -> Result<(), Error> {
-    let saved = patiently(|| fs::read(path)).map_err(|e| explain(e, path))?;
+    let saved = patiently(|| fs::read(path)).map_err(|e| match explain(e, path) {
+        removed @ Error::OutputRemoved { .. } => removed,
+        // The others would say that nothing was saved yet.
+        _ => Error::UnreadableAfterSave { path: path.into() },
+    })?;
     if hex(&Sha256::digest(&saved)) != sha256 {
         return Err(Error::ChangedAfterSave { path: path.into() });
     }

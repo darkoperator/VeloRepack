@@ -721,49 +721,102 @@ fn publishing_replaces_the_previous_file() {
     }
 }
 
+/// What happens to the new file between getting its name and the last check.
+#[derive(Clone, Copy, Debug)]
+enum Mishap {
+    Changed,
+    Unreadable,
+    Gone,
+}
+
+/// Publishes over "old", or as a new file if there is no `link`, and has the last check fail.
+fn mishap(what: Mishap, link: Option<Link>) -> (TempDir, PathBuf, Error) {
+    let (dir, temp, dest) = ready_to_publish();
+    let if_exists = if link.is_some() {
+        IfExists::Replace
+    } else {
+        fs::remove_file(&dest).unwrap();
+        IfExists::Refuse
+    };
+    let mut held = None;
+    let check = || {
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+        match what {
+            Mishap::Changed => fs::write(&dest, "changed")?,
+            Mishap::Unreadable => {
+                held = Some(File::options().read(true).share_mode(0).open(&dest)?);
+            }
+            Mishap::Gone => fs::remove_file(&dest)?,
+        }
+        confirm(&dest, &hex(&Sha256::digest(b"new")))
+    };
+    let link = link.unwrap_or(LINKS[0]);
+    let error = publish(&temp, &dest, if_exists, link, check).expect_err("saved");
+    drop(held);
+    (dir, dest, error)
+}
+
+/// Whether the error says what to know about a new file that may still be there.
+fn warns_of_the_new_file(text: &str, dest: &Path) -> bool {
+    let warning = format!("The new collector may still be at {}.", dest.display());
+    let found = text.contains(&warning);
+    assert_eq!(found, text.contains("Don't use it"), "{text}");
+    assert_eq!(
+        found,
+        text.contains("may contain the zip password"),
+        "{text}"
+    );
+    found
+}
+
+#[test]
+fn a_new_file_that_fails_the_last_check_is_disclosed() {
+    for (what, reason, left) in [
+        (Mishap::Changed, "Another program changed", true),
+        (Mishap::Unreadable, "could not be read", true),
+        (Mishap::Gone, "antivirus", false),
+    ] {
+        let (_dir, dest, error) = mishap(what, None);
+        let text = error.to_string();
+        assert!(text.contains(reason), "{text}");
+        assert!(!text.contains("can't be saved"), "{text}");
+        assert!(!text.contains("put back"), "{text}");
+        assert_eq!(warns_of_the_new_file(&text, &dest), left, "{text}");
+        assert_eq!(dest.exists(), left);
+    }
+}
+
 #[test]
 fn the_previous_file_comes_back_if_the_last_check_fails() {
-    let removed = |dest: &Path| fs::remove_file(dest).unwrap();
-    let changed = |dest: &Path| fs::write(dest, "changed").unwrap();
     for link in LINKS {
-        for interfere in [removed as fn(&Path), changed] {
-            let (dir, temp, dest) = ready_to_publish();
-            let check = || {
-                assert_eq!(fs::read(&dest).unwrap(), b"new");
-                interfere(&dest);
-                confirm(&dest, &hex(&Sha256::digest(b"new")))
-            };
-            let error = publish(&temp, &dest, IfExists::Replace, link, check).expect_err("saved");
-            assert!(
-                matches!(
-                    error,
-                    Error::OutputRemoved { .. } | Error::ChangedAfterSave { .. }
-                ),
-                "{error}"
-            );
+        for (what, reason) in [
+            (Mishap::Changed, "Another program changed"),
+            (Mishap::Gone, "antivirus"),
+        ] {
+            let (dir, dest, error) = mishap(what, Some(link));
             assert_eq!(fs::read(&dest).unwrap(), b"old");
             assert_eq!(count(&dir), 1);
+            let text = error.to_string();
+            assert!(text.contains(reason), "{text}");
+            let restored = format!("at {} before was put back.", dest.display());
+            assert!(text.contains(&restored), "{text}");
+            assert!(!warns_of_the_new_file(&text, &dest), "{text}");
         }
     }
 }
 
 #[test]
 fn a_previous_file_that_cannot_be_put_back_is_named() {
-    let (_dir, temp, dest) = ready_to_publish();
-    let mut held = None;
-    let check = || {
-        held = Some(File::options().read(true).share_mode(0).open(&dest)?);
-        confirm(&dest, "")
-    };
-    let error = publish(&temp, &dest, IfExists::Replace, LINKS[0], check).expect_err("saved");
-    drop(held);
+    let (_dir, dest, error) = mishap(Mishap::Unreadable, Some(LINKS[0]));
     let text = error.to_string();
     let Error::NotRestored { previous, .. } = error else {
         panic!("{text}");
     };
     assert_eq!(fs::read(&previous).unwrap(), b"old");
+    assert!(text.contains("could not be put back"), "{text}");
     assert!(text.contains(&*previous.to_string_lossy()), "{text}");
-    assert!(text.contains(&*dest.to_string_lossy()), "{text}");
+    assert!(!text.contains("was put back"), "{text}");
+    assert!(warns_of_the_new_file(&text, &dest), "{text}");
 }
 
 #[test]

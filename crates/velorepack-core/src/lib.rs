@@ -108,10 +108,23 @@ pub enum Error {
     )]
     OutputLocked { path: PathBuf },
     #[error(
-        "Another program changed the new collector {} right after it was saved, so don't use it. \
-         If it replaced a file, that file was put back. Save again.", .path.display()
+        "Another program changed the new collector {} right after it was saved.",
+        .path.display()
     )]
     ChangedAfterSave { path: PathBuf },
+    #[error(
+        "The new collector {} was saved, but could not be read for the last check.",
+        .path.display()
+    )]
+    UnreadableAfterSave { path: PathBuf },
+    /// The last check failed when the new file already had its name.
+    #[error(
+        "{cause} The new collector may still be at {}. Don't use it. It may contain the zip \
+         password.", .path.display()
+    )]
+    Unconfirmed { path: PathBuf, cause: Box<Error> },
+    #[error("{cause} The file that was at {} before was put back.", .path.display())]
+    Restored { path: PathBuf, cause: Box<Error> },
     #[error(
         "{cause} The unfinished file {} could not be deleted. It can contain passwords, so delete \
          it yourself.", .path.display()

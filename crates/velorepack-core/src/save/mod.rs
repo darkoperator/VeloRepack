@@ -96,8 +96,12 @@ pub fn largest_definitions(config: &CollectorConfig) -> Vec<(String, usize)> {
 }
 
 /// Writes a new collector to `req.dest`. `base` must be the official exe, as `BaseExe::bytes`
-/// returns it. If this fails, nothing is left behind and an existing file at `req.dest` is as it
-/// was; an error that can't keep to this says so.
+/// returns it.
+///
+/// If this fails before the new file has its name, nothing is left behind and an existing file at
+/// `req.dest` is as it was. If the last check after that fails, a replaced file is put back; a new
+/// file that replaced nothing is not deleted, and `Error::Unconfirmed` says that it may still be
+/// there. `Error::Leftover` and `Error::NotRestored` name files that could not be dealt with.
 pub fn save(
     base: &[u8],
     verifier: &dyn Verifier,
