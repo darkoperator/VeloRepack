@@ -16,7 +16,7 @@ use gpui_kit::{
 use velorepack_core::settings::{Field, IisState, Protection, Settings};
 
 use super::{Row, Tone, choose_file, message, row, text};
-use crate::state::{AppState, Doc, ProtectionKind, file_name, same_drive};
+use crate::state::{AppState, Doc, ProtectionKind, drive_name, file_name, same_drive};
 
 type Choices = Vec<&'static str>;
 
@@ -279,7 +279,7 @@ impl AppState {
                             .accessibility_label(show)
                             .disabled(locked)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.quick.password_shown = !this.quick.password_shown;
+                                this.toggle_password();
                                 cx.notify();
                             })),
                     );
@@ -302,7 +302,7 @@ impl AppState {
                             .label("Choose PEM file…")
                             .disabled(locked)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.certificate = Some(choose_file(cx, read_certificate));
+                                this.await_certificate(choose_file(cx, read_certificate));
                             })),
                     )
                     .child(
@@ -332,7 +332,7 @@ impl AppState {
         let disabled = locked || triage.is_none();
         let boxes = self.quick.drives.iter().map(|drive| {
             let on = triage.is_some_and(|t| t.drives.iter().any(|d| same_drive(d, drive)));
-            let id = format!("drive-{}", drive.trim_end_matches([':', '\\', '/']));
+            let id = format!("drive-{}", drive_name(drive).trim_end_matches(':'));
             let name = drive.clone();
             Checkbox::new(SharedString::from(id))
                 .label(drive.clone())
@@ -470,7 +470,7 @@ impl AppState {
 fn read_certificate(this: &mut AppState, path: PathBuf, cx: &mut Context<AppState>) {
     let name = file_name(&path);
     let content = cx.background_spawn(async move { read_small_file(&path) });
-    this.certificate = Some(cx.spawn(async move |this, cx| {
+    this.await_certificate(cx.spawn(async move |this, cx| {
         let content = content.await;
         let _ = this.update(cx, |app, cx| {
             app.set_certificate(name, content);

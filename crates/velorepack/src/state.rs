@@ -104,6 +104,18 @@ pub struct AppState {
 impl AppState {
     /// Reads a collector in the background and then shows it.
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let file = path.clone();
+        let read = async move { open_path(&file, Catalog::builtin()) };
+        self.load(path, read, cx);
+    }
+
+    /// Runs `read` in the background and then shows what it returns. Only the last load counts.
+    pub fn load(
+        &mut self,
+        path: PathBuf,
+        read: impl Future<Output = Result<Opened, Error>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.error = None;
         self.screen = Screen::Loading(format!("Opening {}…", file_name(&path)));
         self.loading = Some(cx.spawn(async move |this, cx| {
@@ -115,9 +127,7 @@ impl AppState {
                     cx.notify();
                 });
             }
-            let file = path.clone();
-            let opened = cx.background_spawn(async move { open_path(&file, Catalog::builtin()) });
-            let opened = opened.await;
+            let opened = cx.background_spawn(read).await;
             let _ = this.update(cx, |app, cx| {
                 app.open_result(path, opened);
                 cx.notify();
@@ -148,6 +158,11 @@ impl AppState {
             Err(error) => self.error = Some(error.to_string()),
         }
         self.leave_loading();
+    }
+
+    /// Shows why something failed, without changing anything else.
+    pub fn fail(&mut self, error: String) {
+        self.error = Some(error);
     }
 
     pub fn cancel_loading(&mut self) {
@@ -232,6 +247,20 @@ impl AppState {
         if let Some(Protection::Password(secret)) = self.edit().map(|now| &mut now.protection) {
             *secret = password.into();
         }
+    }
+
+    /// Shows the password, or hides it again.
+    pub fn toggle_password(&mut self) {
+        let doc = self.doc.as_ref();
+        let protection = doc.map(|doc| &doc.now.protection);
+        if let Some(Protection::Password(_)) = protection {
+            self.quick.password_shown = !self.quick.password_shown;
+        }
+    }
+
+    /// Waits for a certificate instead of any the app was waiting for.
+    pub fn await_certificate(&mut self, task: Task<()>) {
+        self.certificate = Some(task);
     }
 
     /// Takes over the content of a certificate file, or why it can't be read.
@@ -341,7 +370,7 @@ pub fn file_name(path: &Path) -> String {
 }
 
 /// `E:` for every spelling of that drive; anything else stays as it is.
-fn drive_name(drive: &str) -> String {
+pub fn drive_name(drive: &str) -> String {
     normalise_drive(drive).unwrap_or_else(|| drive.into())
 }
 
@@ -508,6 +537,24 @@ mod tests {
         assert!(app.dirty() && app.can_save());
         app.set_password("late".into());
         assert_eq!(now(&app).protection, Protection::None);
+    }
+
+    #[test]
+    fn the_password_can_be_shown_and_hidden() {
+        let mut app = app();
+        app.toggle_password();
+        assert!(!app.quick.password_shown, "there is no password");
+        app.set_protection(ProtectionKind::Password);
+        app.toggle_password();
+        assert!(app.quick.password_shown);
+        app.toggle_password();
+        assert!(!app.quick.password_shown);
+
+        // A new password starts hidden.
+        app.toggle_password();
+        app.set_protection(ProtectionKind::None);
+        app.set_protection(ProtectionKind::Password);
+        assert!(!app.quick.password_shown);
     }
 
     #[test]

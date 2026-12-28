@@ -2,6 +2,8 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use gpui_kit::base::Root;
@@ -11,10 +13,11 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, ExternalPaths, FileDropEvent, InputEvent as _,
     Role, TestAppContext, Window, point, px, size,
 };
+use velorepack_core::Error;
 use velorepack_core::catalog::Catalog;
 use velorepack_core::settings::{IisState, Protection, Settings};
 use velorepack_core::test_support::{AMD64, fake_collector, sample};
-use velorepack_core::upgrade::open_bytes;
+use velorepack_core::upgrade::{Opened, open_bytes};
 
 use crate::state::{AppState, ProtectionKind, Screen};
 
@@ -23,6 +26,47 @@ const TEMP_WARNING: &str = "This folder must already exist on the target, on an 
                             free space for the target's RAM. Otherwise Velociraptor uses the \
                             system temp folder.";
 const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+
+/// Reading a collector, under the control of a test.
+#[derive(Clone, Default)]
+struct PendingRead(Arc<Mutex<ReadState>>);
+
+#[derive(Default)]
+struct ReadState {
+    released: bool,
+    done: bool,
+    waker: Option<Waker>,
+}
+
+impl PendingRead {
+    async fn result(self) -> Result<Opened, Error> {
+        std::future::poll_fn(|cx| {
+            let mut state = self.0.lock().unwrap();
+            if state.released {
+                return Poll::Ready(());
+            }
+            state.waker = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
+        self.0.lock().unwrap().done = true;
+        let exe = fake_collector(AMD64, Some((0, 74, 5)), &sample().to_bytes());
+        open_bytes(&exe, Catalog::builtin())
+    }
+
+    fn release(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.released = true;
+        if let Some(waker) = state.waker.take() {
+            drop(state);
+            waker.wake();
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.0.lock().unwrap().done
+    }
+}
 
 struct Ui<'a> {
     window: AnyWindowHandle,
@@ -84,6 +128,34 @@ impl<'a> Ui<'a> {
             .unwrap();
         self.cx.run_until_parked();
         result
+    }
+
+    /// Starts loading a collector that is not read before the test says so.
+    fn start_loading(&mut self, name: &'static str) -> PendingRead {
+        let read = PendingRead::default();
+        let load = read.clone().result();
+        self.app
+            .update(self.cx, |app, cx| app.load(name.into(), load, cx));
+        self.frame(|_, _| ());
+        assert!(self.is_loading());
+        read
+    }
+
+    /// Lets the read finish, and everything that follows from it.
+    fn finish(&mut self, read: &PendingRead) {
+        read.release();
+        self.frame(|_, _| ());
+    }
+
+    fn file(&mut self) -> Option<PathBuf> {
+        self.app.read_with(self.cx, |app, _| {
+            app.doc.as_ref().map(|doc| doc.path.clone())
+        })
+    }
+
+    fn is_loading(&mut self) -> bool {
+        self.app
+            .read_with(self.cx, |app, _| matches!(app.screen, Screen::Loading(_)))
     }
 
     fn click(&mut self, id: &'static str) {
@@ -439,6 +511,95 @@ fn loading_can_be_cancelled(cx: &mut TestAppContext) {
     assert!(ui.shows("Downloading from iCloud…"));
     ui.click("loading-cancel");
     ui.frame(|window, _| assert!(window.find("save").visible()));
+}
+
+#[gpui_kit::test]
+fn a_cancelled_load_changes_nothing_when_it_finishes(cx: &mut TestAppContext) {
+    let mut ui = Ui::with_sample(cx);
+    ui.click("drive-E");
+    let read = ui.start_loading("late.exe");
+    ui.click("loading-cancel");
+    ui.finish(&read);
+    assert!(!ui.is_loading());
+    assert_eq!(ui.file(), Some("collector.exe".into()));
+    assert_eq!(ui.drives(), ["C:", "D:", "E:"]);
+    assert!(ui.app.read_with(ui.cx, |app, _| app.error.is_none()));
+}
+
+/// The file has been read, but the window has not been told yet.
+#[gpui_kit::test]
+fn a_load_cancelled_at_the_last_moment_changes_nothing(cx: &mut TestAppContext) {
+    let mut ui = Ui::with_sample(cx);
+    let read = ui.start_loading("late.exe");
+    read.release();
+    while !read.done() {
+        assert!(ui.cx.executor().tick(), "the file was never read");
+    }
+    assert!(ui.is_loading());
+    ui.state(|app| app.cancel_loading());
+    assert!(!ui.is_loading());
+    assert_eq!(ui.file(), Some("collector.exe".into()));
+}
+
+#[gpui_kit::test]
+fn the_file_opened_last_wins(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    // The first is read before the second.
+    let (first, second) = (ui.start_loading("a.exe"), ui.start_loading("b.exe"));
+    ui.finish(&first);
+    assert!(ui.is_loading() && ui.file().is_none());
+    ui.finish(&second);
+    assert!(!ui.is_loading());
+    assert_eq!(ui.file(), Some("b.exe".into()));
+
+    // And after it.
+    let (first, second) = (ui.start_loading("c.exe"), ui.start_loading("d.exe"));
+    ui.finish(&second);
+    ui.finish(&first);
+    assert!(!ui.is_loading());
+    assert_eq!(ui.file(), Some("d.exe".into()));
+}
+
+#[gpui_kit::test]
+fn a_lower_case_drive_is_the_same_drive(cx: &mut TestAppContext) {
+    let mut config = sample();
+    let mut args = config.artifact_args();
+    args.remove("Windows.KapeFiles.Targets");
+    args.insert(
+        "Windows.Triage.Targets".into(),
+        [
+            ("Targets", r#"["KapeTriage"]"#),
+            ("Devices", r#"["c:","D:"]"#),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.into()))
+        .into_iter()
+        .collect::<serde_json::Map<_, _>>()
+        .into(),
+    );
+    let artifacts = ["Windows.Triage.Targets".to_owned()];
+    config.set_artifacts(&artifacts);
+    config.set_artifact_args(&args);
+    let exe = fake_collector(AMD64, Some((0, 77, 6)), &config.to_bytes());
+    let mut ui = Ui::new(cx);
+    ui.state(|app| {
+        app.open_result("collector.exe".into(), open_bytes(&exe, Catalog::builtin()));
+    });
+    // Kept as stored, with one ticked box.
+    assert_eq!(ui.drives(), ["c:", "D:"]);
+    assert_eq!(ui.checked("drive-C"), Some(true));
+    ui.frame(|window, _| {
+        assert_eq!(window.find_all("drive-C").len(), 1);
+        assert!(window.try_find("drive-c").is_none());
+    });
+    ui.type_into("drive-new", "C");
+    ui.click("drive-add");
+    assert_eq!(ui.drives(), ["c:", "D:"]);
+    ui.frame(|window, _| assert_eq!(window.find_all("drive-C").len(), 1));
+    assert!(!ui.app.read_with(ui.cx, |app, _| app.dirty()));
+
+    ui.click("drive-C");
+    assert_eq!(ui.drives(), ["D:"]);
+    assert_eq!(ui.checked("drive-C"), Some(false));
 }
 
 #[gpui_kit::test]

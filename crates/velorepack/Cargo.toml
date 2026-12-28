@@ -10,5 +10,6 @@ velorepack-core = { path = "../velorepack-core" }
 
 [dev-dependencies]
 gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "component", "assets", "test-support"] }
+serde_json = "1.0.157"
 tempfile = "3.27.0"
 velorepack-core = { path = "../velorepack-core", features = ["test-support"] }

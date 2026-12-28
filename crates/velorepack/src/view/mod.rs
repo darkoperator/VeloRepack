@@ -225,7 +225,7 @@ fn choose_file(
                     }
                 }
                 Err(error) => {
-                    app.error = Some(format!("Windows can't show the file dialog: {error}"));
+                    app.fail(format!("Windows can't show the file dialog: {error}"));
                 }
             }
             cx.notify();
