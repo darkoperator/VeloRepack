@@ -1,6 +1,18 @@
 //! Everything VeloRepack does except drawing.
 
+pub mod config;
 pub mod container;
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use crate::config::CollectorConfig;
+
+    /// The settings of a real 0.74.5 collector.
+    pub(crate) fn sample() -> CollectorConfig {
+        CollectorConfig::parse(include_bytes!("../tests/fixtures/sample_0745.json"))
+            .unwrap_or_else(|e| panic!("fixture does not parse: {e}"))
+    }
+}
 
 /// One variant per way an operation can fail. Messages never include config contents.
 #[derive(Debug, thiserror::Error)]
@@ -14,6 +26,9 @@ pub enum Error {
     TooLarge { used: usize, capacity: usize },
     #[error("The settings are larger than the 10 MB limit.")]
     ConfigTooBig,
+    /// Holds the top-level key names only, never values.
+    #[error("These aren't collector settings: there is no autoexec section (top-level keys: {}).", .found.join(", "))]
+    NoAutoexec { found: Vec<String> },
     #[error("The file is damaged: {0}.")]
     Damaged(&'static str),
     #[error(transparent)]

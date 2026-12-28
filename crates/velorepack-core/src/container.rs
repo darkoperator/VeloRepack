@@ -11,8 +11,8 @@ use object::read::pe::{ImageNtHeaders, PeFile, ResourceDirectory, SectionTable};
 use crate::Error;
 
 const MARKER: &[u8] = b"###<Begin Embedded Config>";
-/// Largest settings block we will inflate or write.
-const MAX_PLAIN: usize = 10 * 1024 * 1024;
+/// Largest settings block we will inflate, write or parse.
+pub(crate) const MAX_PLAIN: usize = 10 * 1024 * 1024;
 /// Stands in for the tool names when the inventory cannot be read in full.
 const UNREADABLE: &str = "(unreadable tool inventory)";
 
