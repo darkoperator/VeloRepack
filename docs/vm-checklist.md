@@ -1,0 +1,205 @@
+# VM test checklist
+
+This test proves that a collector converted by VeloRepack really collects.
+
+**Never run a collector on a machine where a collection isn't wanted.** A collector starts as soon
+as it is run. It copies files, images memory and writes a large zip. Run these only inside the
+disposable VM, never on the computer that made them, and do not double-click them there "to see
+what happens".
+
+The results hold a memory image and other sensitive data from the VM. Use a VM with no real data or
+accounts, and revert or delete it afterwards.
+
+## Set up the VM once
+
+1. A disposable Windows VM (64-bit). Note its RAM: `________`
+2. Three virtual disks:
+   - `C:` system, NTFS
+   - `D:` data, NTFS
+   - `E:` temp, NTFS for now. It is reformatted as exFAT in run 5.
+3. Free space of at least **twice the RAM** on `C:` and on `E:`.
+4. 7-Zip installed. An administrator account and a standard (non-administrator) account.
+5. Disconnect the VM from the network once it is set up.
+6. In an administrator PowerShell, create the test files. Each holds its own path, so you can tell
+   them apart in the results:
+
+   ```powershell
+   $files = 'C:\VeloTest\single.txt',
+            'C:\VeloTest\folder\sub\nested.txt',
+            'C:\VeloTest\other\unlisted.txt',
+            'D:\VeloTest\folder\sub\nested-d.txt',
+            'D:\VeloTest\rclone.conf',
+            'C:\inetpub\logs\LogFiles\W3SVC1\u_ex_c.log',
+            'D:\inetpub\logs\LogFiles\W3SVC1\u_ex_d.log',
+            'D:\IISLogs\W3SVC2\u_ex_custom.log'
+   foreach ($f in $files) {
+       New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null
+       Set-Content -LiteralPath $f -Value "marker $f"
+   }
+   New-Item -ItemType Directory -Force C:\Run | Out-Null
+   ```
+
+7. Record the antivirus state, then take a **snapshot**.
+
+   ```powershell
+   Get-MpComputerStatus | Select-Object AMServiceEnabled, RealTimeProtectionEnabled,
+       IsTamperProtected, AntivirusSignatureVersion
+   ```
+
+| Antivirus item | Result |
+|---|---|
+| Product and version | |
+| Real-time protection on or off | |
+| Tamper protection on or off | |
+| Signature version | |
+| Exclusions added for this test, if any | |
+
+## The collectors
+
+You should have been given these. To make them again, run in the VeloRepack folder, on the
+development machine. This only writes files; nothing is collected. `<original.exe>` is your old
+collector and `<base.exe>` the official Velociraptor v0.77.6 Windows amd64 exe.
+
+```powershell
+# A: unmodified conversion
+cargo run -p velorepack-core --example convert -- <original.exe> A.exe --base <base.exe>
+
+# B: extra paths
+cargo run -p velorepack-core --example convert -- <original.exe> B.exe --base <base.exe> `
+    --extra-path C:\VeloTest\single.txt --extra-path C:\VeloTest\folder\ `
+    --extra-path D:\VeloTest\folder\ --extra-path 'D:\IISLogs\W3SVC2\*.log'
+
+# F: final (needs PowerShell 7.1 or newer). Type a test password of plain letters and digits when asked.
+Read-Host 'Zip password' -MaskInput | cargo run -p velorepack-core --example convert -- `
+    <original.exe> F.exe --base <base.exe> --password-stdin --temp E:\VeloTemp `
+    --extra-path C:\VeloTest\single.txt --extra-path D:\VeloTest\folder\ `
+    --extra-path 'D:\IISLogs\W3SVC2\*.log' --drives C,D,E --iis --untick Windows.System.Pslist
+```
+
+Keep what each command printed: the list of artifacts and the SHA-256.
+
+## How to do a run
+
+1. Revert to the snapshot.
+2. Copy the collector to `C:\Run`. Check that `Get-FileHash C:\Run\A.exe` shows the SHA-256 that was
+   printed when it was made (letter case does not matter).
+3. In an **administrator** PowerShell (except in run 6):
+
+   ```powershell
+   Set-Location C:\Run
+   .\A.exe 2>&1 | Tee-Object run.log
+   ```
+
+4. Wait until it ends. The zip appears in `C:\Run`.
+5. Copy the zip and `run.log` out of the VM, or check them inside it, **before** reverting.
+
+In the zip, `results` holds the rows each artifact returned, `uploads` holds the copied files
+(drive letters may be written as `C%3A`), and there is a collection log. An artifact with nothing
+to report may have an empty result or none; the log then has to show that it ran. If the zip holds
+only another zip, open that one.
+
+"No VQL errors" means: search `run.log` and the log in the zip for `error`, `VQL`, `not found`,
+`unknown` and `denied`. Copy any such line into the result column, even if it looks harmless.
+Locked or protected system files can be normal; a missing artifact, plugin or parameter is not.
+
+## Early runs
+
+### Run 1: unmodified conversion (collector A)
+
+| Check | Result |
+|---|---|
+| The collector runs to the end. How long, and how big is the zip? | |
+| The zip exists and opens | |
+| Each of the 17 artifacts listed when A was made has results | |
+| No VQL errors in the log | |
+| KAPE files from `C:` are in `uploads` (for example `$MFT`, registry hives, event logs) | |
+| KAPE files from `D:` are in `uploads` (`$MFT` of `D:`, and `VeloTest\rclone.conf`) | |
+| Standard IIS logs from `C:` and `D:` are there (`u_ex_c.log`, `u_ex_d.log`). The ServerTriage KAPE target already includes them. | |
+| `single.txt`, `nested.txt`, `u_ex_custom.log` are **not** there (nobody asked for them yet) | |
+| A memory image is in the zip | |
+| Antivirus warnings or quarantined files (`Get-MpThreatDetection`) | |
+
+### Run 2: extra paths (collector B)
+
+| Check | Result |
+|---|---|
+| The zip exists and opens | |
+| All 17 artifacts have results, plus `Custom.VeloRepack.ExtraPaths` | |
+| No VQL errors in the log | |
+| KAPE files from both `C:` and `D:` are present | |
+| From `C:`: `single.txt` and `folder\sub\nested.txt` are in the zip | |
+| From `D:`, in the same collection: `folder\sub\nested-d.txt` and `u_ex_custom.log` are in the zip | |
+| Their contents match the files on the VM | |
+| `C:\VeloTest\other\unlisted.txt` is **not** in the zip | |
+
+## Final runs (collector F)
+
+F has a password, the temp folder `E:\VeloTemp`, extra paths, IIS logs, drives `C:`, `D:` and `E:`,
+and `Windows.System.Pslist` unticked.
+
+While each of runs 3, 4 and 5 is imaging memory, repeat this in a second administrator window to see
+where the image is being written. Velociraptor may use a `velo_tmp_N` subfolder.
+
+```powershell
+Get-ChildItem E:\, $env:TEMP, C:\Windows\Temp -Recurse -File -Force -ErrorAction SilentlyContinue |
+    Where-Object Length -gt 500MB | Select-Object FullName, Length
+```
+
+### Run 3: temp folder exists
+
+Before running: `New-Item -ItemType Directory E:\VeloTemp`
+
+| Check | Result |
+|---|---|
+| Where the memory image was written while running (full path) | |
+| Temp warnings in the log | |
+| The zip does not open without the password | |
+| The zip opens with the password | |
+| `single.txt` (`C:`) and `nested-d.txt` (`D:`) are in the zip | |
+| Standard IIS logs are there (`u_ex_c.log`, `u_ex_d.log`) | |
+| The custom IIS log is there (`u_ex_custom.log`) | |
+| KAPE files from `C:`, `D:` **and** `E:` are present (for `E:`, at least `$MFT`) | |
+| `Windows.System.Pslist` has **no** result in the zip and no mention as collected in the log | |
+| Every other artifact listed when F was made has results | |
+| No VQL errors in the log | |
+| The password does not appear in `run.log` or the log in the zip | |
+| Large temp files left behind afterwards | |
+
+### Run 4: temp folder missing
+
+Do **not** create `E:\VeloTemp`.
+
+| Check | Result |
+|---|---|
+| Where the memory image was written (full path) | |
+| Warning in the log about the temp folder | |
+| The collection still ends and the zip opens with the password | |
+
+### Run 5: temp folder on exFAT
+
+Format `E:` as exFAT, then `New-Item -ItemType Directory E:\VeloTemp`.
+
+| Check | Result |
+|---|---|
+| Where the memory image was written (full path) | |
+| Warning in the log about the temp folder | |
+| The collection still ends and the zip opens with the password | |
+| What the log says about KAPE files on `E:` (exFAT has no `$MFT`) | |
+
+## Run 6: without administrator rights (collector A)
+
+Sign in as the standard user and run the collector from a normal PowerShell.
+
+| Check | Result |
+|---|---|
+| What happens (message, administrator prompt, or it runs) | |
+| Is a zip made? If so, how big, and what is missing compared with run 1? | |
+
+## Outcome
+
+| Item | Result |
+|---|---|
+| Date and tester's verdict: pass or fail | |
+| Failures to fix | |
+| Antivirus detections during any run | |
+| If no VM was available: was the decision to continue with this risk open? | |
