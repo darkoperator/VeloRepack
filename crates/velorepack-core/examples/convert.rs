@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use velorepack_core::Error;
 use velorepack_core::base::BaseStore;
 use velorepack_core::catalog::{Catalog, extra_paths_definition};
-use velorepack_core::save::{SaveRequest, save};
+use velorepack_core::save::{IfExists, SaveRequest, save};
 use velorepack_core::settings::{
     Protection, Settings, changes, normalise_drive, normalise_extra_path,
 };
@@ -200,6 +200,7 @@ fn convert(
             acknowledged: &acknowledged,
             source: &options.input,
             dest,
+            if_exists: IfExists::Refuse,
         },
     )?;
     let percent = saved.used * 100 / saved.capacity;

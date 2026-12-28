@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use velorepack_core::base::{BaseExe, BaseStore};
 use velorepack_core::catalog::{Catalog, extra_paths_definition};
 use velorepack_core::config::CollectorConfig;
-use velorepack_core::save::{SaveRequest, Saved, estimate, save};
+use velorepack_core::save::{IfExists, SaveRequest, Saved, estimate, save};
 use velorepack_core::settings::{Protection, Settings};
 use velorepack_core::upgrade::{Opened, open_path};
 
@@ -151,6 +151,7 @@ impl Sample {
                 acknowledged: &BTreeSet::new(),
                 source: &self.source,
                 dest: &dest,
+                if_exists: IfExists::Refuse,
             },
         )
         .unwrap_or_else(|e| panic!("{e}"));

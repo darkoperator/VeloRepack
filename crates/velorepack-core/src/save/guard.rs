@@ -10,7 +10,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
 };
 
-use super::explain;
+use super::files::explain;
 use crate::Error;
 
 /// Refuses a `dest` that is the opened collector, a copy of the base exe or anywhere in the
@@ -29,7 +29,16 @@ pub(super) fn check_destination(
         return Err(Error::ReplacesSource);
     }
     // A path without a parent is a folder, so this never falls back.
-    let folder = fs::canonicalize(dest.parent().unwrap_or(&dest))?;
+    let folder = dest.parent().unwrap_or(&dest);
+    let folder = match fs::canonicalize(folder) {
+        Ok(found) if found.is_dir() => found,
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+        _ => {
+            return Err(Error::NoFolder {
+                path: folder.into(),
+            });
+        }
+    };
     if let Some(store) = store {
         for ancestor in folder.ancestors() {
             if same_file(ancestor, store)? {
@@ -47,7 +56,7 @@ pub(super) fn check_destination(
 }
 
 /// Whether both paths lead to one file or folder. False if either does not exist.
-pub(super) fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
     let (a, b) = match (Identity::of(a), Identity::of(b)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) if e.kind() == ErrorKind::NotFound => return Ok(false),

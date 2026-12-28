@@ -1,29 +1,26 @@
 //! Saving a collector onto the clean base exe. The new file appears under its name only after
 //! our reader and the official exe have both read the intended settings back from it.
 
+mod files;
 mod guard;
-mod temp;
 
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 use crate::Error;
-use crate::base::{BaseExe, BaseStore, hex};
+use crate::base::{BaseExe, BaseStore, PIN, hex};
 use crate::catalog::Catalog;
 use crate::config::{CollectorConfig, semantically_equal};
 use crate::container::{Slot, compress, find_slot, read_block, write_block};
 use crate::settings::{Field, Settings};
 use crate::upgrade::{Note, Severity, open_path};
-use temp::Temp;
+use files::{confirm, create_temp, discard, explain, patiently, publish, write_flushed};
 
 pub struct SaveRequest<'a> {
     /// The settings as opened and upgraded, without the user's edits.
@@ -35,8 +32,17 @@ pub struct SaveRequest<'a> {
     pub acknowledged: &'a BTreeSet<String>,
     /// The opened collector. It is read again, to refuse one that can only be viewed.
     pub source: &'a Path,
-    /// Replaced if it exists; the caller has asked the user.
     pub dest: &'a Path,
+    pub if_exists: IfExists,
+}
+
+/// What to do with a file that is already at the destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IfExists {
+    /// Also refuses one that appears while the save is running.
+    Refuse,
+    /// The user has agreed. The file is put back if the save fails.
+    Replace,
 }
 
 #[derive(Debug)]
@@ -47,6 +53,8 @@ pub struct Saved {
     pub used: usize,
     /// Bytes available for them.
     pub capacity: usize,
+    /// Where the replaced file still is, if it could not be deleted.
+    pub undeleted_previous: Option<PathBuf>,
 }
 
 /// Reads a collector's settings independently of this app.
@@ -87,10 +95,23 @@ pub fn largest_definitions(config: &CollectorConfig) -> Vec<(String, usize)> {
     sizes
 }
 
-/// Writes a new collector to `req.dest`. `base` is the clean exe, as `BaseExe::bytes` returns it
-/// after checking its hash. If this fails, nothing is left behind and an existing file at
-/// `req.dest` stays as it was.
+/// Writes a new collector to `req.dest`. `base` must be the official exe, as `BaseExe::bytes`
+/// returns it. If this fails, nothing is left behind and an existing file at `req.dest` is as it
+/// was; an error that can't keep to this says so.
 pub fn save(
+    base: &[u8],
+    verifier: &dyn Verifier,
+    cat: &Catalog,
+    req: SaveRequest,
+) -> Result<Saved, Error> {
+    if hex(&Sha256::digest(base)) != PIN.exe_sha256 {
+        return Err(Error::BaseTampered);
+    }
+    save_onto(base, verifier, cat, req)
+}
+
+/// `save` without the check of `base`, so that tests can use small stand-ins.
+fn save_onto(
     base: &[u8],
     verifier: &dyn Verifier,
     cat: &Catalog,
@@ -109,32 +130,32 @@ pub fn save(
     let store = BaseStore::default_location().ok();
     let store = store.as_ref().map(BaseStore::dir);
     guard::check_destination(&dest, req.source, base, store)?;
+    // Checked again when the file gets its name. This spares the user the wait.
+    if req.if_exists == IfExists::Refuse && fs::symlink_metadata(&dest).is_ok() {
+        return Err(Error::OutputExists { path: dest });
+    }
 
-    let folder = dest.parent().unwrap_or(&dest);
-    temp::remove_leftovers(folder, &[req.source, &dest]);
-    let Temp {
-        writer,
-        in_use,
-        path: temp,
-    } = temp::create(folder).map_err(|e| explain(e, &dest))?;
+    let (file, temp) =
+        create_temp(dest.parent().unwrap_or(&dest)).map_err(|e| explain(e, &dest))?;
     let attempt = || {
-        // Closed on every way out, before the file is deleted if the save fails.
-        let _in_use = in_use;
-        write_flushed(writer, &output).map_err(|e| explain(e, &dest))?;
+        write_flushed(file, &output).map_err(|e| explain(e, &dest))?;
         verify(&temp, &dest, &output, base, slot, &intended, verifier)?;
-        patiently(|| fs::rename(&temp, &dest)).map_err(|e| match e.kind() {
-            // Windows says this instead of a sharing violation if `dest` is in use.
-            ErrorKind::PermissionDenied => Error::OutputLocked { path: dest.clone() },
-            _ => explain(e, &dest),
-        })?;
-        confirm(&dest, &sha256)
+        let check = || confirm(&dest, &sha256);
+        publish(
+            &temp,
+            &dest,
+            req.if_exists,
+            |a, b| fs::hard_link(a, b),
+            check,
+        )
     };
-    attempt().map_err(|cause| discard(&temp, cause))?;
+    let undeleted_previous = attempt().map_err(|cause| discard(&temp, cause))?;
     Ok(Saved {
         path: dest,
         sha256,
         used: compress(&plain).len(),
         capacity: slot.capacity,
+        undeleted_previous,
     })
 }
 
@@ -231,11 +252,6 @@ fn field_name(field: Field) -> String {
     .into()
 }
 
-fn write_flushed(mut file: File, bytes: &[u8]) -> io::Result<()> {
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
 /// Checks the file at `temp`, which is to become `dest`: `output`, with nothing but the settings
 /// `slot` differing from `base`, and with settings that both readers find to be as intended.
 fn verify(
@@ -286,56 +302,4 @@ fn parse_readback(stdout: &[u8]) -> Option<CollectorConfig> {
         CollectorConfig::parse(rest).ok()
     };
     CollectorConfig::parse(stdout).ok().or_else(settings)
-}
-
-/// Checks that the saved file is there, as antivirus may act only once it has its final name.
-fn confirm(path: &Path, sha256: &str) -> Result<(), Error> {
-    let saved = patiently(|| fs::read(path)).map_err(|e| explain(e, path))?;
-    if hex(&Sha256::digest(&saved)) != sha256 {
-        return Err(Error::ChangedAfterSave { path: path.into() });
-    }
-    Ok(())
-}
-
-/// Deletes the unfinished file, which can hold passwords, and says so if that is not possible.
-fn discard(temp: &Path, cause: Error) -> Error {
-    match patiently(|| fs::remove_file(temp)) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Error::Leftover {
-            path: temp.into(),
-            cause: Box::new(cause),
-        },
-        _ => cause,
-    }
-}
-
-const ERROR_SHARING_VIOLATION: i32 = 32;
-
-/// Says what a file error means for the output, which is or will be at `path`.
-fn explain(e: io::Error, path: &Path) -> Error {
-    const ERROR_VIRUS_INFECTED: i32 = 225;
-    const ERROR_VIRUS_DELETED: i32 = 226;
-    let path = path.to_owned();
-    match e.raw_os_error() {
-        Some(ERROR_VIRUS_INFECTED | ERROR_VIRUS_DELETED) => Error::OutputRemoved { path },
-        Some(ERROR_SHARING_VIOLATION) => Error::OutputLocked { path },
-        // The file or its folder was there a moment ago.
-        _ if e.kind() == ErrorKind::NotFound => Error::OutputRemoved { path },
-        _ => e.into(),
-    }
-}
-
-/// Virus scanners briefly lock new files, so this tries for up to two seconds.
-fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    for _ in 1..20 {
-        match attempt() {
-            Err(e)
-                if e.kind() == ErrorKind::PermissionDenied
-                    || e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) =>
-            {
-                thread::sleep(Duration::from_millis(100));
-            }
-            done => return done,
-        }
-    }
-    attempt()
 }

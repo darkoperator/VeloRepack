@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
+use super::files::{create_temp, explain};
 use super::guard::check_destination;
 use super::*;
 use crate::base::hex;
@@ -58,6 +59,7 @@ struct Case {
     settings: Settings,
     notes: Vec<Note>,
     acknowledged: BTreeSet<String>,
+    if_exists: IfExists,
 }
 
 impl Case {
@@ -84,23 +86,24 @@ impl Case {
             settings,
             notes: opened.notes,
             acknowledged: BTreeSet::new(),
+            if_exists: IfExists::Replace,
+        }
+    }
+
+    fn request(&self) -> SaveRequest<'_> {
+        SaveRequest {
+            config: &self.config,
+            settings: &self.settings,
+            notes: &self.notes,
+            acknowledged: &self.acknowledged,
+            source: &self.source,
+            dest: &self.dest,
+            if_exists: self.if_exists,
         }
     }
 
     fn save_with(&self, verifier: &dyn Verifier) -> Result<Saved, Error> {
-        save(
-            &self.base,
-            verifier,
-            cat(),
-            SaveRequest {
-                config: &self.config,
-                settings: &self.settings,
-                notes: &self.notes,
-                acknowledged: &self.acknowledged,
-                source: &self.source,
-                dest: &self.dest,
-            },
-        )
+        save_onto(&self.base, verifier, cat(), self.request())
     }
 
     fn save(&self) -> Saved {
@@ -178,6 +181,7 @@ fn replaces_an_existing_file() {
     let saved = case.save();
     let output = case.output();
     assert_eq!(output.len(), 1);
+    assert_eq!(saved.undeleted_previous, None);
     assert_eq!(saved.sha256, hex(&Sha256::digest(&output[0].1)));
 }
 
@@ -516,7 +520,17 @@ fn an_unfinished_file_that_stays_behind_is_named() {
 fn unusable_destinations_are_errors() {
     let mut case = Case::new();
     case.dest = case.dir.path().join("none").join("new.exe");
-    assert!(matches!(case.early_refusal(), Error::Io(e) if e.kind() == io::ErrorKind::NotFound));
+    let missing = case.dest.parent().unwrap().to_owned();
+    let error = case.early_refusal();
+    assert!(matches!(error, Error::NoFolder { .. }), "{error}");
+    let text = error.to_string();
+    assert!(
+        text.contains(&format!("{} doesn't exist", missing.display())),
+        "{text}"
+    );
+    // A file where the folder should be.
+    case.dest = case.source.join("new.exe");
+    assert!(matches!(case.early_refusal(), Error::NoFolder { .. }));
     case.dest = case.dir.path().join("out");
     assert!(
         matches!(case.early_refusal(), Error::Io(e) if e.kind() == io::ErrorKind::IsADirectory)
@@ -613,169 +627,6 @@ fn suggested_names() {
     }
 }
 
-/// A name of the form that `temp::create` gives.
-const UNFINISHED: &str = "velorepack-unfinished-aB3dE6.partial";
-
-/// A case whose base starts like a real exe, as only such files are taken for leftovers.
-fn exe_case() -> Case {
-    let mut case = Case::new();
-    case.base.splice(..0, *b"MZ");
-    case
-}
-
-fn names(case: &Case) -> Vec<String> {
-    case.output().into_iter().map(|(name, _)| name).collect()
-}
-
-#[test]
-fn leftovers_of_a_killed_save_are_removed() {
-    let case = exe_case();
-    let leftover = case.dest.with_file_name(UNFINISHED);
-    // Killed when done, midway, after one byte and before the first.
-    for len in [case.base.len(), 5000, 2, 1, 0] {
-        fs::write(&leftover, &case.base[..len]).unwrap();
-        case.save();
-        assert_eq!(names(&case), ["new.exe"], "{len}");
-    }
-
-    // Also if the save then fails.
-    fs::write(&leftover, &case.base).unwrap();
-    case.save_with(&Fake(wrong)).expect_err("saved");
-    assert_eq!(names(&case), ["new.exe"]);
-}
-
-#[test]
-fn the_names_of_unfinished_files_are_recognised() {
-    let case = exe_case();
-    let name = RefCell::new(PathBuf::new());
-    case.save_with(&Fake(|path: &Path| {
-        *name.borrow_mut() = path.to_owned();
-        honest(path)
-    }))
-    .unwrap_or_else(|e| panic!("{e}"));
-    // What a save killed at that moment would have left.
-    fs::write(&*name.borrow(), &case.base).unwrap();
-    case.save();
-    assert_eq!(names(&case), ["new.exe"]);
-}
-
-#[test]
-fn files_that_may_not_be_leftovers_are_kept() {
-    let case = exe_case();
-    let out = case.dest.parent().unwrap();
-    let mut kept = Vec::new();
-    for name in [
-        "velorepack-unfinished-aB3dE.partial",
-        "velorepack-unfinished-aB3dE67.partial",
-        "velorepack-unfinished-aB3-E6.partial",
-        "velorepack-unfinished-aB3dE6.partial.exe",
-        "velorepack-unfinished-aB3dE6",
-        "my velorepack-unfinished-aB3dE6.partial",
-        "velorepack-aB3dE6.partial",
-    ] {
-        fs::write(out.join(name), &case.base).unwrap();
-        kept.push(name);
-    }
-    // The right name, but not the content.
-    for (name, content) in [
-        ("velorepack-unfinished-text01.partial", "Meeting notes"),
-        ("velorepack-unfinished-text02.partial", "Z"),
-    ] {
-        fs::write(out.join(name), content).unwrap();
-        kept.push(name);
-    }
-    for name in &kept {
-        assert!(out.join(name).exists());
-    }
-
-    // Folders and links, in a folder of their own because `output` reads files only.
-    let case_dest = case.dir.path().join("links").join("new.exe");
-    let links = case_dest.parent().unwrap();
-    let target = case.dir.path().join("target");
-    fs::create_dir_all(links.join("velorepack-unfinished-folder.partial")).unwrap();
-    fs::create_dir(&target).unwrap();
-    let inside = target.join(UNFINISHED);
-    fs::write(&inside, &case.base).unwrap();
-    junction(&links.join("velorepack-unfinished-link01.partial"), &target);
-    // Needs developer mode or administrator rights.
-    let _ = std::os::windows::fs::symlink_file(
-        &inside,
-        links.join("velorepack-unfinished-link02.partial"),
-    );
-    let before = fs::read_dir(links).unwrap().count();
-
-    case.save();
-    for name in &kept {
-        assert!(out.join(name).exists(), "{name}");
-    }
-    let mut case = case;
-    case.dest = case_dest.clone();
-    case.save();
-    assert_eq!(fs::read_dir(links).unwrap().count(), before + 1);
-    assert!(inside.exists());
-}
-
-/// A user may open a leftover to rescue it, or save over one.
-#[test]
-fn the_opened_file_and_the_dest_are_never_leftovers() {
-    let mut case = exe_case();
-    let folder = case.dest.parent().unwrap().to_owned();
-    let opened = folder.join(UNFINISHED);
-    fs::copy(&case.source, &opened).unwrap();
-    case.source = opened;
-    case.dest = folder.join("velorepack-unfinished-dest01.partial");
-    fs::write(&case.dest, b"MZ old").unwrap();
-    // `refusal` checks that both are as they were.
-    let error = case.refusal(&Fake(wrong));
-    assert!(matches!(error, Error::Mismatch(_)));
-}
-
-#[test]
-fn a_leftover_that_cannot_be_deleted_does_not_matter() {
-    let case = exe_case();
-    let leftover = case.dest.with_file_name(UNFINISHED);
-    fs::write(&leftover, &case.base).unwrap();
-    let _open = File::options()
-        .read(true)
-        .share_mode(1)
-        .open(&leftover)
-        .unwrap();
-    case.save();
-    assert!(leftover.exists());
-}
-
-#[test]
-fn a_running_save_keeps_its_unfinished_file() {
-    let case = exe_case();
-    let mut other = exe_case();
-    other.dest = case.dest.with_file_name("other.exe");
-    // The whole second save happens while the first one is being verified.
-    case.save_with(&Fake(|path: &Path| {
-        other.save();
-        assert!(path.exists());
-        honest(path)
-    }))
-    .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(names(&case), ["new.exe", "other.exe"]);
-}
-
-#[test]
-fn simultaneous_saves_to_one_folder_both_succeed() {
-    let case = exe_case();
-    let mut other = exe_case();
-    other.dest = case.dest.with_file_name("other.exe");
-    std::thread::scope(|scope| {
-        for case in [&case, &other] {
-            scope.spawn(move || {
-                for _ in 0..10 {
-                    case.save();
-                }
-            });
-        }
-    });
-    assert_eq!(names(&case), ["new.exe", "other.exe"]);
-}
-
 #[test]
 fn a_collector_velociraptor_cannot_read_is_explained() {
     let case = Case::new();
@@ -786,4 +637,200 @@ fn a_collector_velociraptor_cannot_read_is_explained() {
         text.contains("Velociraptor itself could not read the new collector"),
         "{text}"
     );
+}
+
+#[test]
+fn only_the_official_exe_is_accepted_as_the_base() {
+    let case = Case::new();
+    let verifier = Fake(|_: &Path| panic!("a file was written"));
+    let error = save(&case.base, &verifier, cat(), case.request()).expect_err("saved");
+    assert!(matches!(error, Error::BaseTampered), "{error}");
+    assert_eq!(case.output(), []);
+}
+
+#[test]
+fn an_existing_file_is_refused_unless_it_may_be_replaced() {
+    let mut case = Case::new();
+    case.if_exists = IfExists::Refuse;
+    case.save();
+    let error = case.early_refusal();
+    assert!(matches!(error, Error::OutputExists { .. }), "{error}");
+    assert!(error.to_string().contains(&*case.dest.to_string_lossy()));
+}
+
+#[test]
+fn a_file_that_appears_during_the_save_survives() {
+    let mut case = Case::new();
+    case.if_exists = IfExists::Refuse;
+    let error = case
+        .save_with(&Fake(|path: &Path| {
+            fs::write(&case.dest, "theirs")?;
+            honest(path)
+        }))
+        .expect_err("saved");
+    assert!(matches!(error, Error::OutputExists { .. }), "{error}");
+    assert_eq!(case.output(), [("new.exe".into(), b"theirs".to_vec())]);
+}
+
+#[test]
+fn other_unfinished_files_are_left_alone() {
+    let case = Case::new();
+    let other = case
+        .dest
+        .with_file_name("velorepack-unfinished-aB3dE6.partial");
+    fs::write(&other, "MZ").unwrap();
+    case.save();
+    assert_eq!(fs::read(&other).unwrap(), b"MZ");
+}
+
+/// Stands for a file system without hard links, such as exFAT.
+fn no_links(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+type Link = fn(&Path, &Path) -> io::Result<()>;
+const LINKS: [Link; 2] = [|a, b| fs::hard_link(a, b), no_links];
+
+/// A folder with a finished temp file that holds "new" and a file `new.exe` that holds "old".
+fn ready_to_publish() -> (TempDir, tempfile::TempPath, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let (file, temp) = create_temp(dir.path()).unwrap();
+    write_flushed(file, b"new").unwrap();
+    let dest = dir.path().join("new.exe");
+    fs::write(&dest, "old").unwrap();
+    (dir, temp, dest)
+}
+
+fn count(dir: &TempDir) -> usize {
+    fs::read_dir(dir.path()).unwrap().count()
+}
+
+#[test]
+fn publishing_replaces_the_previous_file() {
+    for link in LINKS {
+        let (dir, temp, dest) = ready_to_publish();
+        let check = || {
+            // Until the check is done, the previous file is still somewhere.
+            assert_eq!(count(&dir), 2);
+            confirm(&dest, &hex(&Sha256::digest(b"new")))
+        };
+        let kept = publish(&temp, &dest, IfExists::Replace, link, check);
+        assert_eq!(kept.unwrap_or_else(|e| panic!("{e}")), None);
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+        assert_eq!(count(&dir), 1);
+    }
+}
+
+#[test]
+fn the_previous_file_comes_back_if_the_last_check_fails() {
+    let removed = |dest: &Path| fs::remove_file(dest).unwrap();
+    let changed = |dest: &Path| fs::write(dest, "changed").unwrap();
+    for link in LINKS {
+        for interfere in [removed as fn(&Path), changed] {
+            let (dir, temp, dest) = ready_to_publish();
+            let check = || {
+                assert_eq!(fs::read(&dest).unwrap(), b"new");
+                interfere(&dest);
+                confirm(&dest, &hex(&Sha256::digest(b"new")))
+            };
+            let error = publish(&temp, &dest, IfExists::Replace, link, check).expect_err("saved");
+            assert!(
+                matches!(
+                    error,
+                    Error::OutputRemoved { .. } | Error::ChangedAfterSave { .. }
+                ),
+                "{error}"
+            );
+            assert_eq!(fs::read(&dest).unwrap(), b"old");
+            assert_eq!(count(&dir), 1);
+        }
+    }
+}
+
+#[test]
+fn a_previous_file_that_cannot_be_put_back_is_named() {
+    let (_dir, temp, dest) = ready_to_publish();
+    let mut held = None;
+    let check = || {
+        held = Some(File::options().read(true).share_mode(0).open(&dest)?);
+        confirm(&dest, "")
+    };
+    let error = publish(&temp, &dest, IfExists::Replace, LINKS[0], check).expect_err("saved");
+    drop(held);
+    let text = error.to_string();
+    let Error::NotRestored { previous, .. } = error else {
+        panic!("{text}");
+    };
+    assert_eq!(fs::read(&previous).unwrap(), b"old");
+    assert!(text.contains(&*previous.to_string_lossy()), "{text}");
+    assert!(text.contains(&*dest.to_string_lossy()), "{text}");
+}
+
+#[test]
+fn a_failed_move_leaves_the_previous_file() {
+    for link in LINKS {
+        let (dir, temp, dest) = ready_to_publish();
+        fs::remove_file(&temp).unwrap();
+        let check = || panic!("nothing was published");
+        let error = publish(&temp, &dest, IfExists::Replace, link, check).expect_err("saved");
+        assert!(matches!(error, Error::OutputRemoved { .. }), "{error}");
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        assert_eq!(count(&dir), 1);
+    }
+}
+
+#[test]
+fn a_previous_file_that_cannot_be_deleted_is_reported() {
+    let (_dir, temp, dest) = ready_to_publish();
+    let mut held = None;
+    let check = || {
+        let folder = dest.parent().unwrap();
+        let previous = fs::read_dir(folder)?.map(|e| e.unwrap().path());
+        let previous = previous.into_iter().find(|p| *p != dest).unwrap();
+        held = Some(File::options().read(true).share_mode(1).open(previous)?);
+        Ok(())
+    };
+    let kept = publish(&temp, &dest, IfExists::Replace, LINKS[0], check);
+    let kept = kept.unwrap_or_else(|e| panic!("{e}")).unwrap();
+    drop(held);
+    assert_eq!(fs::read(kept).unwrap(), b"old");
+    assert_eq!(fs::read(&dest).unwrap(), b"new");
+}
+
+#[test]
+fn a_write_protected_dest_is_left_alone() {
+    let case = Case::new();
+    fs::write(&case.dest, "old").unwrap();
+    let protect = |on| {
+        let mut permissions = fs::metadata(&case.dest).unwrap().permissions();
+        permissions.set_readonly(on);
+        fs::set_permissions(&case.dest, permissions).unwrap();
+    };
+    protect(true);
+    let error = case.refusal(&Fake(honest));
+    protect(false);
+    assert!(matches!(error, Error::OutputLocked { .. }), "{error}");
+}
+
+/// Windows lets a running program's file be replaced while it has a second name, but not deleted.
+#[test]
+fn a_running_previous_file_is_reported() {
+    let (dir, temp, dest) = ready_to_publish();
+    // A harmless program of Windows itself.
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    fs::copy(system.join("PING.EXE"), &dest).unwrap();
+    let before = fs::read(&dest).unwrap();
+    let mut ping = Command::new(&dest)
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let result = publish(&temp, &dest, IfExists::Replace, LINKS[0], || Ok(()));
+    let files = count(&dir);
+    ping.kill().unwrap();
+    ping.wait().unwrap();
+    let previous = result.unwrap_or_else(|e| panic!("{e}")).unwrap();
+    assert!(fs::read(previous).unwrap() == before);
+    assert_eq!(fs::read(&dest).unwrap(), b"new");
+    assert_eq!(files, 2);
 }

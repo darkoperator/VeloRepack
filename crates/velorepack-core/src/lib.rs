@@ -90,12 +90,16 @@ pub enum Error {
          Choose another place."
     )]
     ReplacesBase,
+    #[error("The folder {} doesn't exist. Create it or choose another one.", .path.display())]
+    NoFolder { path: PathBuf },
+    #[error("{} already exists. Choose another name.", .path.display())]
+    OutputExists { path: PathBuf },
     /// Says where the difference is, never what either side holds.
     #[error("The new collector was not saved, because checking it failed: {0}.")]
     Mismatch(String),
     #[error(
-        "{} was removed or blocked, most likely by antivirus software. Check its history, allow \
-         the file and save again.", .path.display()
+        "The new collector {} was removed or blocked, most likely by antivirus software. \
+         Check its history, allow the file and save again.", .path.display()
     )]
     OutputRemoved { path: PathBuf },
     #[error(
@@ -104,8 +108,8 @@ pub enum Error {
     )]
     OutputLocked { path: PathBuf },
     #[error(
-        "{} was changed by another program right after it was saved. Don't use it. Save again.",
-        .path.display()
+        "Another program changed the new collector {} right after it was saved, so don't use it. \
+         If it replaced a file, that file was put back. Save again.", .path.display()
     )]
     ChangedAfterSave { path: PathBuf },
     #[error(
@@ -113,6 +117,15 @@ pub enum Error {
          it yourself.", .path.display()
     )]
     Leftover { path: PathBuf, cause: Box<Error> },
+    #[error(
+        "{cause} The file that was at {} before could not be put back. It is now {}.",
+        .path.display(), .previous.display()
+    )]
+    NotRestored {
+        path: PathBuf,
+        previous: PathBuf,
+        cause: Box<Error>,
+    },
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
