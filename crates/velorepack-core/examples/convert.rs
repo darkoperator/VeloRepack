@@ -14,7 +14,7 @@ use velorepack_core::base::BaseStore;
 use velorepack_core::catalog::{Catalog, extra_paths_definition};
 use velorepack_core::save::{IfExists, SaveRequest, save};
 use velorepack_core::settings::{
-    Protection, Settings, changes, normalise_drive, normalise_extra_path,
+    IisState, Protection, Settings, changes, normalise_drive, normalise_extra_path,
 };
 use velorepack_core::upgrade::{Severity, open_path};
 
@@ -26,8 +26,10 @@ const USAGE: &str = r"Usage: convert <in.exe> <out.exe> [options]
   --output <folder>    folder on the target for the results
   --password-stdin     protect the zip with the first line piped into standard input
   --drives <C,D,E>     drives that the KAPE targets are collected from
-  --iis                collect the IIS logs
-  --untick <artifact>  do not collect this artifact; repeatable
+  --iis                collect the IIS logs, unless a selected target already does
+  --untick <artifact>  do not collect this artifact; repeatable. Unticking
+                       Custom.VeloRepack.ExtraPaths removes all extra paths, so it
+                       can't be combined with --extra-path
   --ack-all            confirm every note that needs it
 
 A collector starts collecting as soon as it is run. Run <out.exe> only where that is wanted.
@@ -107,6 +109,12 @@ fn parse(
     let Ok([input, output]) = <[PathBuf; 2]>::try_from(files) else {
         return Err("Give one collector to open and one file to save.".into());
     };
+    if !options.extra_paths.is_empty() && options.untick.contains(&extra_paths_name()) {
+        return Err(format!(
+            "--extra-path and --untick {} contradict each other.",
+            extra_paths_name()
+        ));
+    }
     options.input = input;
     options.output = output;
     options.base = base
@@ -138,8 +146,9 @@ fn convert(
     out: &mut dyn Write,
 ) -> Result<(), Box<dyn StdError>> {
     let dest = &options.output;
+    // Only spares the work: `save` refuses a file that appears later too.
     if dest.try_exists()? {
-        return Err(format!("{} already exists. Choose another name.", dest.display()).into());
+        return Err(Error::OutputExists { path: dest.clone() }.into());
     }
     let password = if options.password_stdin {
         let input = input.ok_or("Pipe the password in: typed here, it would show on screen.")?;
@@ -161,6 +170,16 @@ fn convert(
     for problem in settings.validate().iter().filter(|p| !p.blocking) {
         writeln!(out, "Warning: {}", problem.text)?;
     }
+    if options.iis && settings.triage.is_some() {
+        let target = match before.iis() {
+            IisState::IncludedBy(name) => Some(name),
+            IisState::On => Some("IISLogFiles"),
+            IisState::Off => None,
+        };
+        if let Some(target) = target {
+            writeln!(out, "IIS logs: already included by the {target} target")?;
+        }
+    }
     let changed = changes(&before, &settings);
     if changed.is_empty() {
         writeln!(out, "Changes: none")?;
@@ -170,8 +189,7 @@ fn convert(
     }
     let mut artifacts = settings.artifacts.clone();
     if !settings.extra_paths.is_empty() {
-        let definition = extra_paths_definition();
-        artifacts.extend(definition["name"].as_str().map(String::from));
+        artifacts.push(extra_paths_name());
     }
     writeln!(out, "Artifacts ({}):", artifacts.len())?;
     for artifact in artifacts {
@@ -235,7 +253,8 @@ fn edited(
     settings
         .extra_paths
         .extend(paths.map(|p| normalise_extra_path(p)));
-    if options.iis {
+    // `set_iis` would add the target even where another one includes it.
+    if options.iis && settings.iis() == IisState::Off {
         settings.set_iis(true, cat);
     }
     if let Some(drives) = &options.drives {
@@ -246,9 +265,15 @@ fn edited(
         triage.drives = drives.clone();
     }
     for name in &options.untick {
-        let count = settings.artifacts.len();
-        settings.artifacts.retain(|a| a != name);
-        if settings.artifacts.len() == count {
+        // This artifact is not in the list: the extra paths stand for it.
+        let found = if *name == extra_paths_name() {
+            !std::mem::take(&mut settings.extra_paths).is_empty()
+        } else {
+            let count = settings.artifacts.len();
+            settings.artifacts.retain(|a| a != name);
+            settings.artifacts.len() < count
+        };
+        if !found {
             // So that a mistyped name does not pass for an unticked artifact.
             return Err(format!("{name} is not collected, so it can't be unticked."));
         }
@@ -257,6 +282,12 @@ fn edited(
         }
     }
     Ok(settings)
+}
+
+/// The artifact that collects the extra paths.
+fn extra_paths_name() -> String {
+    let definition = extra_paths_definition();
+    definition["name"].as_str().unwrap_or_default().into()
 }
 
 fn read_password(input: &mut dyn BufRead) -> io::Result<String> {
@@ -293,8 +324,29 @@ fn failure(error: &(dyn StdError + 'static), out: &mut dyn Write) -> u8 {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::Read;
+    use std::path::Path;
+
+    use velorepack_core::config::CollectorConfig;
+    use velorepack_core::settings::IisState;
+    use velorepack_core::upgrade::upgrade;
 
     use super::*;
+
+    const EXTRA: &str = "Custom.VeloRepack.ExtraPaths";
+
+    /// The settings of a real 0.74.5 collector, as opening it gives them.
+    fn sample() -> Settings {
+        let bytes = include_bytes!("../tests/fixtures/sample_0745.json");
+        let config = CollectorConfig::parse(bytes).unwrap_or_else(|e| panic!("{e}"));
+        let cat = Catalog::builtin();
+        Settings::read(&upgrade(config, Some((0, 74, 5)), cat).0, cat)
+    }
+
+    fn after(before: &Settings, options: &[&str]) -> Result<Settings, String> {
+        let line = [&["in", "out", "--base", "x"][..], options].concat();
+        edited(before, &parsed(&line)?, None, Catalog::builtin())
+    }
 
     fn args(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
@@ -443,6 +495,127 @@ mod tests {
     }
 
     #[test]
+    fn unticking_the_extra_paths_artifact_removes_the_paths() {
+        let mut before = sample();
+        before.extra_paths = vec![r"D:\a".into()];
+        let settings = after(&before, &["--untick", EXTRA]).unwrap();
+        assert!(settings.extra_paths.is_empty());
+        assert_eq!(settings.artifacts, before.artifacts);
+        let error = after(&sample(), &["--untick", EXTRA]).unwrap_err();
+        assert!(error.contains("not collected"), "{error}");
+        let both = after(&before, &["--extra-path", r"D:\b", "--untick", EXTRA]);
+        assert!(both.unwrap_err().contains("contradict"));
+    }
+
+    #[test]
+    fn iis_is_only_added_if_no_target_includes_it() {
+        let has_iis = |s: &Settings| {
+            let targets = &s.triage.as_ref().unwrap().targets;
+            targets.iter().any(|t| t == "IISLogFiles")
+        };
+        let mut before = sample();
+        assert_eq!(before.iis(), IisState::IncludedBy("ServerTriage"));
+        let settings = after(&before, &["--iis"]).unwrap();
+        assert!(!has_iis(&settings));
+        assert!(settings == before);
+
+        let targets = &mut before.triage.as_mut().unwrap().targets;
+        targets.retain(|t| t != "ServerTriage");
+        assert_eq!(before.iis(), IisState::Off);
+        assert!(has_iis(&after(&before, &["--iis"]).unwrap()));
+    }
+
+    /// Runs a conversion of `source` that must succeed, and reads the result back. Neither file
+    /// is run.
+    fn converted(source: &OsString, dest: &Path, options: &[&str]) -> (String, Settings) {
+        let mut line = vec![source.clone(), dest.into()];
+        line.extend(args(options));
+        let base = std::env::var_os("VELOREPACK_BASE_EXE").expect("VELOREPACK_BASE_EXE");
+        let mut out = Vec::new();
+        let code = run(line, Some(base), None, &mut out);
+        let out = String::from_utf8(out).unwrap();
+        println!("{out}");
+        assert_eq!(code, 0, "{out}");
+        let cat = Catalog::builtin();
+        let saved = open_path(dest, cat).unwrap_or_else(|e| panic!("{e}"));
+        (out, Settings::read(&saved.config, cat))
+    }
+
+    #[test]
+    #[ignore = "needs VELOREPACK_BASE_EXE and VELOREPACK_SAMPLE"]
+    fn real_extra_paths_can_be_unticked_again() {
+        let sample = std::env::var_os("VELOREPACK_SAMPLE").expect("VELOREPACK_SAMPLE");
+        let dir = tempfile::tempdir().unwrap();
+        let with = dir.path().join("with.exe");
+        let (_, first) = converted(&sample, &with, &["--extra-path", r"D:\a.txt"]);
+        assert_eq!(first.extra_paths, [r"D:\a.txt"]);
+
+        let without = dir.path().join("without.exe");
+        let (out, second) = converted(&with.into(), &without, &["--untick", EXTRA]);
+        assert!(second.extra_paths.is_empty());
+        assert_eq!(second.artifacts, first.artifacts);
+        assert!(!out.contains(&format!("  {EXTRA}")), "{out}");
+        // Neither the artifact's name nor its definition is left.
+        let cat = Catalog::builtin();
+        let config = open_path(&without, cat)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .config;
+        assert!(config.definition(EXTRA).is_none());
+        assert!(!config.artifacts().iter().any(|a| a == EXTRA));
+        assert!(!config.artifact_args().contains_key(EXTRA));
+    }
+
+    /// Piped input that puts a file at `dest` when it is read, which is after `convert` has
+    /// looked for one there.
+    struct LateFile<'a> {
+        dest: &'a Path,
+        line: &'a [u8],
+    }
+
+    impl Read for LateFile<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.fill_buf()?.read(buf)?;
+            self.consume(n);
+            Ok(n)
+        }
+    }
+
+    impl BufRead for LateFile<'_> {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            fs::write(self.dest, "theirs")?;
+            Ok(self.line)
+        }
+
+        fn consume(&mut self, n: usize) {
+            self.line = &self.line[n..];
+        }
+    }
+
+    #[test]
+    #[ignore = "needs VELOREPACK_BASE_EXE and VELOREPACK_SAMPLE"]
+    fn real_output_that_appears_meanwhile_is_left_alone() {
+        let var = |name| std::env::var_os(name).expect(name);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out.exe");
+        let mut line = vec![var("VELOREPACK_SAMPLE"), dest.clone().into()];
+        line.extend(args(&["--password-stdin"]));
+        let mut input = LateFile {
+            dest: &dest,
+            line: b"pw\n",
+        };
+        let mut out = Vec::new();
+        let base = Some(var("VELOREPACK_BASE_EXE"));
+        let code = run(line, base, Some(&mut input), &mut out);
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("already exists"), "{out}");
+        assert!(!out.contains("SHA-256"), "{out}");
+        assert_eq!(fs::read(&dest).unwrap(), b"theirs");
+        // Nothing else is left in the folder.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     #[ignore = "needs VELOREPACK_BASE_EXE and VELOREPACK_SAMPLE"]
     fn real_conversion_never_prints_the_password() {
         const PASSWORD: &str = "not-to-be-printed 7f3a";
@@ -477,7 +650,12 @@ mod tests {
         println!("{out}");
         assert_eq!(code, 0, "{out}");
         assert!(!out.contains(PASSWORD), "{out}");
-        for part in ["Zip password: set", "SHA-256: ", "Space used: "] {
+        for part in [
+            "Zip password: set",
+            "SHA-256: ",
+            "Space used: ",
+            "already included by the ServerTriage target",
+        ] {
             assert!(out.contains(part), "{out}");
         }
         // Read as bytes; it is never run.
@@ -489,6 +667,8 @@ mod tests {
         assert_eq!(settings.extra_paths, [r"D:\Shares\**"]);
         assert_eq!(settings.temp_folder, r"E:\Temp");
         assert_eq!(settings.output_folder, r"D:\Out");
-        assert_eq!(settings.triage.unwrap().drives, ["C:", "D:"]);
+        let triage = settings.triage.unwrap();
+        assert_eq!(triage.drives, ["C:", "D:"]);
+        assert!(!triage.targets.iter().any(|t| t == "IISLogFiles"));
     }
 }

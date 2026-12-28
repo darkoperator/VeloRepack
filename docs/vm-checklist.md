@@ -76,18 +76,35 @@ Read-Host 'Zip password' -MaskInput | cargo run -p velorepack-core --example con
     --extra-path 'D:\IISLogs\W3SVC2\*.log' --drives C,D,E --iis --untick Windows.System.Pslist
 ```
 
-Keep what each command printed: the list of artifacts and the SHA-256.
+Keep what each command printed: the list of artifacts and the SHA-256. When F is made, `--iis`
+may print that a selected KAPE target (such as ServerTriage) already includes the IIS logs; the
+IIS logs are then collected through that target.
 
 ## How to do a run
 
+Each run uses one collector:
+
+| Run | Collector |
+|---|---|
+| 1 and 6 | `A.exe` |
+| 2 | `B.exe` |
+| 3, 4 and 5 | `F.exe` |
+
 1. Revert to the snapshot.
-2. Copy the collector to `C:\Run`. Check that `Get-FileHash C:\Run\A.exe` shows the SHA-256 that was
-   printed when it was made (letter case does not matter).
-3. In an **administrator** PowerShell (except in run 6):
+2. Copy the run's collector to `C:\Run`.
+3. In an **administrator** PowerShell (except in run 6), name it, then check that the hash shown is
+   the SHA-256 that was printed when it was made (letter case does not matter):
 
    ```powershell
    Set-Location C:\Run
-   .\A.exe 2>&1 | Tee-Object run.log
+   $collector = 'A.exe'   # this run's collector, from the table above
+   (Get-FileHash ".\$collector").Hash
+   ```
+
+   Only if it matches, run it:
+
+   ```powershell
+   & ".\$collector" 2>&1 | Tee-Object run.log
    ```
 
 4. Wait until it ends. The zip appears in `C:\Run`.
