@@ -282,7 +282,7 @@ fn file_version(info: &[u8]) -> Option<Version> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const MARKER_LINE: &[u8] = b"###<Begin Embedded Config>\n";
@@ -391,6 +391,31 @@ mod tests {
         }
         exe.extend_from_slice(rsrc.unwrap_or_default());
         exe
+    }
+
+    /// A collector exe in miniature: a PE image of this version with `plain` as its settings.
+    pub(crate) fn fake_collector(machine: u16, version: Option<Version>, plain: &[u8]) -> Vec<u8> {
+        let mut exe = match version {
+            Some((major, minor, patch)) => {
+                let mut exe = fake_pe(machine);
+                let at = memmem::find(&exe, &0xfeef_04bd_u32.to_le_bytes()).unwrap();
+                for (offset, word) in [(8, minor), (10, major), (12, 0), (14, patch)] {
+                    put(&mut exe, at + offset, &word.to_le_bytes());
+                }
+                exe
+            }
+            None => pe_image(machine, true, None),
+        };
+        exe.extend_from_slice(MARKER_LINE);
+        exe.extend(compress(plain));
+        exe.extend([b'#'; 64]);
+        exe
+    }
+
+    /// Adds an inventory that lists one bundled tool.
+    pub(crate) fn with_bundled_tool(exe: Vec<u8>, tool: &str) -> Vec<u8> {
+        let csv = format!("ToolName,Filename\n{tool},uploads/{tool}\n");
+        with_zip(exe, "uploads/inventory.csv", csv.as_bytes())
     }
 
     fn fake_pe(machine: u16) -> Vec<u8> {

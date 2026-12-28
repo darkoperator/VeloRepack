@@ -156,6 +156,16 @@ impl Catalog {
         &self.triage_targets
     }
 
+    /// The base release's version.
+    pub fn base_version(&self) -> (u16, u16, u16) {
+        let mut parts = self.base_tag.trim_start_matches('v').split('.');
+        let mut next = || parts.next().and_then(|part| part.parse().ok());
+        match (next(), next(), next()) {
+            (Some(major), Some(minor), Some(patch)) => (major, minor, patch),
+            _ => panic!("shipped templates.json has no usable base version"),
+        }
+    }
+
     /// The base release's `Collector` query.
     pub fn collector_query(&self, d: Destination) -> String {
         self.templates
@@ -257,6 +267,11 @@ mod tests {
         ] {
             assert!(cat().triage_targets().iter().any(|x| x == t), "{t}");
         }
+    }
+
+    #[test]
+    fn base_version_is_the_pinned_release() {
+        assert_eq!(cat().base_version(), (0, 77, 6));
     }
 
     #[test]

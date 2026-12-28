@@ -17,7 +17,7 @@ pub struct CollectorConfig {
 }
 
 /// The definition that carries the collector's own parameters and query.
-const COLLECTOR: &str = "Collector";
+pub(crate) const COLLECTOR: &str = "Collector";
 
 /// Most `[` and `{` accepted in YAML. The parser's time grows with the square of the flow
 /// nesting depth; real settings have a few hundred of these.
@@ -328,14 +328,14 @@ fn mappings<'a>(value: &'a Value, at: &str) -> Result<&'a [Value], Error> {
 }
 
 /// The array under `key`, or nothing if it is missing or not an array.
-fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+pub(crate) fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value
         .get(key)
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
 }
 
-fn name_of(value: &Value) -> Option<&str> {
+pub(crate) fn name_of(value: &Value) -> Option<&str> {
     value.get("name")?.as_str()
 }
 
@@ -343,7 +343,7 @@ fn position(items: &[Value], name: &str) -> Option<usize> {
     items.iter().position(|item| name_of(item) == Some(name))
 }
 
-fn named<'a>(items: &'a [Value], name: &str) -> Option<&'a Value> {
+pub(crate) fn named<'a>(items: &'a [Value], name: &str) -> Option<&'a Value> {
     position(items, name).map(|at| &items[at])
 }
 
@@ -392,7 +392,8 @@ pub(crate) fn decoded(value: &Value) -> Value {
         .unwrap_or_else(|| value.clone())
 }
 
-fn text(value: Option<&Value>) -> String {
+/// Missing or null is empty.
+pub(crate) fn text(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),

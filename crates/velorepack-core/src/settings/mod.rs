@@ -13,6 +13,7 @@ mod validate;
 mod fixtures;
 
 pub use changes::{Change, changes};
+pub(crate) use read::truthy;
 pub use validate::{Field, Problem, normalise_drive, normalise_extra_path};
 
 use std::collections::BTreeMap;

@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod config;
 pub mod container;
 pub mod settings;
+pub mod upgrade;
 
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -24,6 +25,9 @@ pub enum Error {
     /// An unpacked Velociraptor exe. Reads the same to the user as `NotACollector`.
     #[error("This isn't a configured offline collector.")]
     NotConfigured,
+    /// Settings of another kind; the text says which, never what they hold.
+    #[error("This isn't a configured offline collector. It holds {0}.")]
+    OtherConfig(&'static str),
     #[error("The settings are too large: {used} bytes, but only {capacity} fit.")]
     TooLarge { used: usize, capacity: usize },
     #[error("The settings are larger than the 10 MB limit.")]
