@@ -69,7 +69,7 @@ From the user's 0.74.5 sample and a throwaway v0.77.6 build made on 2026-12-28:
 
 - The settings are a zlib stream directly after the line ending in `###<Begin Embedded Config>\n`. The
   payload is JSON or YAML. The unused part of the reserved space is filled with `#` and newlines.
-- Space after the marker line: 79,557 bytes in the sample, 79,560 in v0.77.6. Measure it, don't
+- Space after the marker line: 79,560 bytes in both the sample and v0.77.6. Measure it, don't
   hard-code it. In v0.77.6 the marker is about 71.6 MB into the file.
 - An unmodified base exe has exactly one marker followed by `#`. A packed exe has zlib data there.
 - The converted sample used 53,862 bytes compressed (68%). `config show --embedded_config <file>`, run
