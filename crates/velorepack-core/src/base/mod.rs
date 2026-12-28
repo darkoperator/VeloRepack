@@ -12,7 +12,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
@@ -217,7 +217,7 @@ impl BaseExe {
     /// The whole exe, rehashed.
     pub fn bytes(&self) -> Result<Vec<u8>, Error> {
         let mut bytes = Vec::with_capacity(PIN.exe_len as usize);
-        let file = open_locked(&self.path)?;
+        let file = open_stored(&self.path)?;
         if copy_hashed(file.take(PIN.exe_len + 1), &mut bytes)? != PIN.exe_sha256 {
             return Err(Error::BaseTampered);
         }
@@ -241,13 +241,34 @@ fn open_locked(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// Opens and locks the stored exe. A rename gives a file its new name a moment before it closes
+/// its own handle, which has the right to delete the file. Until then a lock that forbids
+/// deletion is refused, so if another import has just put the exe in place, this waits for that
+/// handle, for up to two seconds.
+fn open_stored(path: &Path) -> io::Result<File> {
+    let start = Instant::now();
+    loop {
+        match open_locked(path) {
+            Err(e) if is_sharing_violation(&e) && start.elapsed() < Duration::from_secs(2) => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Opens and locks a stored exe, provided that it has the pinned hash.
 fn open_verified(path: &Path) -> Result<File, Error> {
-    let file = open_locked(path)?;
+    let file = open_stored(path)?;
     if copy_hashed((&file).take(PIN.exe_len + 1), &mut io::sink())? != PIN.exe_sha256 {
         return Err(Error::BaseTampered);
     }
     Ok(file)
+}
+
+fn is_sharing_violation(error: &io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
 }
 
 /// Copies everything and returns the SHA-256 of what was copied.
@@ -270,7 +291,6 @@ fn copy_hashed(mut from: impl Read, to: &mut impl Write) -> io::Result<String> {
 /// Moves the temp file over `target`. Virus scanners briefly lock new files, so this
 /// tries for up to two seconds.
 fn move_into_place(mut temp: TempPath, target: &Path) -> io::Result<()> {
-    const ERROR_SHARING_VIOLATION: i32 = 32;
     let mut tries = 0;
     loop {
         let failed = match temp.persist(target) {
@@ -278,7 +298,7 @@ fn move_into_place(mut temp: TempPath, target: &Path) -> io::Result<()> {
             Err(failed) => failed,
         };
         let locked = failed.error.kind() == ErrorKind::PermissionDenied
-            || failed.error.raw_os_error() == Some(ERROR_SHARING_VIOLATION);
+            || is_sharing_violation(&failed.error);
         tries += 1;
         if !locked || tries == 20 {
             return Err(failed.error);

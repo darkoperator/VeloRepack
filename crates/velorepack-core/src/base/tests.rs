@@ -67,6 +67,52 @@ fn ready_detects_tampering() {
     assert!(matches!(store.ready(), Err(Error::BaseTampered)));
 }
 
+/// Opens a file the way a rename does: others may do anything, but not refuse its deletion.
+fn open_like_a_rename(path: &Path) -> File {
+    const DELETE: u32 = 0x0001_0000;
+    const SHARE_ALL: u32 = 7;
+    let mut options = File::options();
+    options.access_mode(DELETE).share_mode(SHARE_ALL);
+    options.open(path).unwrap()
+}
+
+#[test]
+fn the_end_of_a_move_is_waited_for() {
+    let (_dir, store) = store();
+    fs::create_dir_all(&store.dir).unwrap();
+    let path = store.dir.join(EXE_NAME);
+    fs::write(&path, b"MZ changed").unwrap();
+    let base = BaseExe { path: path.clone() };
+    let checks: [&dyn Fn() -> Result<(), Error>; 2] =
+        [&|| store.ready().map(drop), &|| base.bytes().map(drop)];
+    for check in checks {
+        let moving = open_like_a_rename(&path);
+        let result = thread::scope(|scope| {
+            scope.spawn(move || {
+                thread::sleep(Duration::from_millis(200));
+                drop(moving);
+            });
+            check()
+        });
+        // It was read in the end, and what it holds still counts.
+        assert!(matches!(result, Err(Error::BaseTampered)), "{result:?}");
+    }
+}
+
+#[test]
+fn a_base_that_stays_locked_is_an_error() {
+    let (_dir, store) = store();
+    fs::create_dir_all(&store.dir).unwrap();
+    let path = store.dir.join(EXE_NAME);
+    fs::write(&path, b"MZ changed").unwrap();
+    let _moving = open_like_a_rename(&path);
+    let result = store.ready();
+    assert!(
+        matches!(&result, Err(Error::Io(e)) if is_sharing_violation(e)),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn default_location_needs_local_app_data() {
     for missing in [None, Some(OsString::new()), Some("relative".into())] {
