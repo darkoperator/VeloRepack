@@ -226,8 +226,11 @@ pub fn extra_paths_definition() -> Value {
 
 #[cfg(test)]
 mod tests {
+    use sha2::{Digest, Sha256};
+
     use super::*;
-    use crate::test_support::sample;
+    use crate::base::hex;
+    use crate::test_support::{sample, upstream_triage};
 
     const ALL: [Destination; 7] = [
         Destination::Zip,
@@ -349,6 +352,16 @@ mod tests {
         assert_eq!(
             param("CollectionPolicy").choices,
             ["ExcludeSigned", "HashOnly", "AllFiles"]
+        );
+    }
+
+    #[test]
+    fn triage_definition_is_upstreams_without_the_size_filter() {
+        /// SHA-256 of upstream's definition, as compact JSON.
+        const UPSTREAM: &str = "6f360e5c887a8f5f8277feabcb9375d703d5599991524ad6b7c80b5a438151b9";
+        assert_eq!(
+            hex(&Sha256::digest(upstream_triage().to_string())),
+            UPSTREAM
         );
     }
 

@@ -10,7 +10,7 @@ use super::*;
 use crate::catalog::{Destination, TRIAGE};
 use crate::config::semantically_equal;
 use crate::settings::{Protection, Settings};
-use crate::test_support::sample;
+use crate::test_support::{sample, upstream_triage};
 
 const PSLIST: &str = "Windows.System.Pslist";
 const OLD_INTERFACES: &str = "Windows.Network.InterfaceAddresses";
@@ -254,6 +254,49 @@ fn embedded_triage_of_a_newer_collector_is_kept() {
     assert!(c.definition(TRIAGE) == Some(&own));
     assert_eq!(c.artifact_args()[TRIAGE], json!({"Own": "1"}));
     assert_eq!(serious(&notes), [""; 0]);
+}
+
+#[test]
+fn a_kept_triage_definition_that_skips_open_files_is_noted() {
+    const ID: &str = "triage-skips-open-files";
+    let with = |source: &str, query: &str| {
+        let mut c = sample();
+        select(&mut c, &[TRIAGE]);
+        c.put_definition(json!({"name": TRIAGE, "sources": [{"name": source, "query": query}]}));
+        c
+    };
+    let filter = "SELECT *\nFROM AllResults\n  WHERE Size > 0\nGROUP BY SourceFile";
+    for version in [(0, 76, 0), (0, 77, 6)] {
+        let own = with("Uploads", filter);
+        let (c, notes) = upgrade(own.clone(), Some(version), cat());
+        assert!(c.definition(TRIAGE) == own.definition(TRIAGE));
+        assert_eq!(note(&notes, ID).severity, Severity::Info);
+
+        for (source, query, noted) in [
+            ("Uploads", "SELECT * FROM A where  Size>0 GROUP BY B", true),
+            ("Uploads", "SELECT * FROM A\n-- WHERE Size > 0\n", false),
+            ("Uploads", "SELECT * FROM A WHERE MaxFileSize > 0", false),
+            ("Other", filter, false),
+        ] {
+            let (_, notes) = upgrade(with(source, query), Some(version), cat());
+            assert_eq!(has(&notes, ID), noted, "{source}: {query}");
+        }
+        let mut c = sample();
+        select(&mut c, &[TRIAGE]);
+        c.put_definition(upstream_triage());
+        let (c, notes) = upgrade(c, Some(version), cat());
+        assert!(c.definition(TRIAGE) == Some(&upstream_triage()));
+        assert!(has(&notes, ID));
+        // Without a definition the older one gets ours.
+        let mut ours = sample();
+        select(&mut ours, &[TRIAGE]);
+        if version == (0, 77, 6) {
+            ours.put_definition(cat().triage().clone());
+        }
+        let (c, notes) = upgrade(ours, Some(version), cat());
+        assert!(c.definition(TRIAGE) == Some(cat().triage()));
+        assert!(!has(&notes, ID));
+    }
 }
 
 #[test]

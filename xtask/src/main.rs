@@ -27,6 +27,11 @@ const QUERY: &str = "SELECT name, aliases, type, tools, description, parameters,
 
 const TRIAGE_URL: &str = "https://triage.velocidex.com/artifacts/Velociraptor_Triage_v0.1.zip";
 const TRIAGE_FILE: &str = "Windows.Triage.Targets.yaml";
+const SIZE_FILTER: &str = "WHERE Size > 0";
+/// How the shipped definition differs from upstream's, recorded with it.
+const TRIAGE_CHANGE: &str = "The line `WHERE Size > 0` was removed from the query of the source \
+                             Uploads. Windows can list a file as empty while a program is writing \
+                             it, and such files were matched but not collected.";
 /// Most bytes accepted from the zip entry once decompressed (10 MB).
 const MAX_DEFINITION: u64 = 10 * 1024 * 1024;
 /// What Velociraptor needs to run the definition.
@@ -263,11 +268,13 @@ fn changed(old: &[Value], new: &[Value]) -> BTreeMap<String, Vec<String>> {
 
 fn triage(zip: &Path) -> Result<Value> {
     let bytes = fs::read(zip)?;
-    let yaml = read_definition(&bytes)?;
+    let mut definition = triage_definition(&read_definition(&bytes)?)?;
+    remove_size_filter(&mut definition)?;
     Ok(json!({
         "source_url": TRIAGE_URL,
         "zip_sha256": sha256(&bytes),
-        "definition": triage_definition(&yaml)?,
+        "changed_from_upstream": TRIAGE_CHANGE,
+        "definition": definition,
     }))
 }
 
@@ -316,6 +323,30 @@ fn triage_definition(yaml: &str) -> Result<Value> {
         }
     }
     Ok(definition.into())
+}
+
+/// Removes the line of the `Uploads` source that skips files listed as empty; see `TRIAGE_CHANGE`.
+fn remove_size_filter(definition: &mut Value) -> Result<()> {
+    let query = definition["sources"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .find(|source| source["name"] == "Uploads")
+        .and_then(|source| source.get_mut("query"))
+        .ok_or_else(|| format!("{TRIAGE_FILE} has no Uploads query"))?;
+    let old = text(query);
+    let (filters, kept): (Vec<&str>, Vec<&str>) = old
+        .split_inclusive('\n')
+        .partition(|line| line.trim() == SIZE_FILTER);
+    if filters.len() != 1 {
+        return Err(format!(
+            "{TRIAGE_FILE} has the line {SIZE_FILTER} {} times in Uploads, not once",
+            filters.len()
+        )
+        .into());
+    }
+    *query = kept.concat().into();
+    Ok(())
 }
 
 struct Template {
@@ -525,6 +556,30 @@ mod tests {
         assert!(definition.get("reference").is_none());
         let err = triage_definition(&format!("{yaml}precondition: x\n")).unwrap_err();
         assert!(err.to_string().contains("precondition"));
+    }
+
+    #[test]
+    fn only_the_size_filter_of_uploads_is_removed() {
+        let definition = |uploads: &str| {
+            json!({"name": "N", "sources": [
+                {"name": "Other", "query": "a\n  WHERE Size > 0\nb\n"},
+                {"name": "Uploads", "query": uploads},
+            ]})
+        };
+        let mut good = definition("a\n  WHERE Size > 0\n  b\n\n");
+        remove_size_filter(&mut good).unwrap();
+        assert_eq!(good, definition("a\n  b\n\n"));
+
+        for (uploads, found) in [
+            ("a\nb\n", "0 times"),
+            ("a\n  WHERE Size > 0 AND B\n", "0 times"),
+            ("WHERE Size > 0\na\n  WHERE Size > 0\n", "2 times"),
+        ] {
+            let err = remove_size_filter(&mut definition(uploads)).unwrap_err();
+            assert!(err.to_string().contains(found), "{err}");
+        }
+        let err = remove_size_filter(&mut json!({"sources": []})).unwrap_err();
+        assert!(err.to_string().contains("Uploads"), "{err}");
     }
 
     #[test]

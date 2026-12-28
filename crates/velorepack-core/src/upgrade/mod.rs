@@ -96,6 +96,7 @@ pub fn upgrade(
         convert(&mut c, version, cat, &mut notes);
     }
     block_built_in_tools(&c, cat, &mut notes);
+    note_size_filter(&c, &mut notes);
     (c, notes.0)
 }
 
@@ -367,6 +368,37 @@ fn vql_parts(def: &Value) -> Vec<&str> {
         parts.extend(list(source, "queries"));
     }
     parts.into_iter().filter_map(Value::as_str).collect()
+}
+
+/// Upstream's triage definition doesn't upload files that Windows lists as empty, which it can do
+/// while a program is writing them. The shipped one does; a collector's own is left as it is.
+fn note_size_filter(c: &CollectorConfig, notes: &mut Notes) {
+    let sources = c
+        .definition(TRIAGE)
+        .map_or(&[][..], |def| list(def, "sources"));
+    let filters = |vql: &str| {
+        let code: String = vql
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("--"))
+            .flat_map(str::split_whitespace)
+            .collect();
+        code.to_ascii_lowercase().contains("wheresize>0")
+    };
+    if sources
+        .iter()
+        .filter(|source| name_of(source) == Some("Uploads"))
+        .flat_map(|source| list(source, "queries").iter().chain([&source["query"]]))
+        .filter_map(Value::as_str)
+        .any(filters)
+    {
+        notes.info(
+            "triage-skips-open-files",
+            format!(
+                "This collector has its own version of {TRIAGE}, which was kept. Files that are \
+                 being written during the collection, such as active logs, may be skipped."
+            ),
+        );
+    }
 }
 
 fn block_embedded_tools(c: &CollectorConfig, notes: &mut Notes) {

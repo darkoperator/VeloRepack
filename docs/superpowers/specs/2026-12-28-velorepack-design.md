@@ -201,6 +201,11 @@ upgrade carries a general note recommending a test run.
 A collector already at the base version skips the conversions. Its own `Windows.Triage.Targets` definition
 and settings are kept.
 
+The `Windows.Triage.Targets` definition VeloRepack embeds is upstream's without the line `WHERE Size > 0` in its
+`Uploads` source. Windows can list a file as 0 bytes while a program is writing it, such as an active IIS log, and
+upstream then silently skips it, which the old artifact did not; the cost is that truly empty files are collected
+too. A collector's own definition that is kept is not altered, but gets a note if it has that filter.
+
 ## Saving
 
 1. Check the settings: valid paths, a non-empty password or valid certificate, at least one artifact.

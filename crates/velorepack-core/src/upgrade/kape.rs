@@ -63,7 +63,7 @@ pub(super) fn convert(
     // A collector that selects the new artifact itself keeps its own definition of it.
     let selects_triage = names.iter().any(|n| split_source(n).0 == TRIAGE);
     let own = c.definition(TRIAGE);
-    if !selects_triage && own.is_some_and(|own| !same_definition(own, cat.triage())) {
+    if !selects_triage && own.is_some_and(|own| !is_shipped(own, cat.triage())) {
         notes.acknowledge(
             "triage-definition",
             format!(
@@ -129,6 +129,21 @@ pub(super) fn convert(
         *name = TRIAGE.into();
         !std::mem::replace(&mut placed, true)
     });
+}
+
+/// Whether this is the shipped definition, or upstream's, which only has one more line: it skips
+/// files listed as empty.
+fn is_shipped(own: &Value, shipped: &Value) -> bool {
+    let mut own = own.clone();
+    for source in own["sources"].as_array_mut().into_iter().flatten() {
+        if name_of(source) == Some("Uploads")
+            && let Some(query) = source["query"].as_str()
+        {
+            let kept = query.lines().filter(|line| line.trim() != "WHERE Size > 0");
+            source["query"] = kept.collect::<Vec<_>>().join("\n").into();
+        }
+    }
+    same_definition(&own, shipped)
 }
 
 /// Whether this is the deprecated stand-in rather than the old artifact.
@@ -468,7 +483,7 @@ mod tests {
     use super::*;
     use crate::catalog::TRIAGE;
     use crate::config::CollectorConfig;
-    use crate::test_support::sample;
+    use crate::test_support::{sample, upstream_triage};
 
     /// An old-style definition with these parameters.
     fn old_definition(parameters: Value) -> Value {
@@ -780,7 +795,13 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!({"name": "Own"}));
-        for (own, replaced) in [(same, false), (other, true), (guarded, true), (more, true)] {
+        for (own, replaced) in [
+            (same, false),
+            (upstream_triage(), false),
+            (other, true),
+            (guarded, true),
+            (more, true),
+        ] {
             for definition in [None, Some(stub())] {
                 let (c, notes) = upgraded(|c| {
                     c.put_definition(own.clone());
@@ -795,6 +816,7 @@ mod tests {
                     vec![]
                 };
                 assert_eq!(serious(&notes), ids);
+                assert!(!has(&notes, "triage-skips-open-files"));
             }
         }
     }
