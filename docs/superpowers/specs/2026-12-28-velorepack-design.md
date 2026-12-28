@@ -83,7 +83,7 @@ From the user's 0.74.5 sample and a throwaway v0.77.6 build made on 2026-12-28:
 - `artifacts verify` reports missing-permission errors for the untouched upstream triage artifact, so its
   exit code cannot be used as a pass/fail gate.
 
-**Not yet verified:** an actual collection run with the converted collector.
+**Verified in a VM on 2026-12-28:** collection runs with converted collectors. Results are in `docs/vm-checklist.md`.
 
 ## Screen
 
@@ -140,13 +140,13 @@ selected, turning on IIS logs adds it; the other controls are disabled with an e
 
 ### Temp folder behaviour
 
-Read from the v0.77.6 source (`utils/tempfile/mktemp.go`), not yet tested:
+Read from the v0.77.6 source (`utils/tempfile/mktemp.go`) and confirmed in a VM on 2026-12-28:
 
-- The folder must already exist **on the target**. If it doesn't, Velociraptor logs a warning and falls back
-  to the system temp folder, normally on `C:`. With memory acquisition that can write an image the size of
+- The folder must already exist **on the target**. If it doesn't, Velociraptor falls back to the
+  system temp folder, normally on `C:`, without a warning; the log only names the folder it uses. With memory acquisition that can write an image the size of
   RAM to the evidence drive.
 - If other users can write to the folder, Velociraptor uses a private `velo_tmp_N` subfolder inside it.
-- It checks Windows permissions, so a FAT32 or exFAT USB drive may be rejected and trigger the same fallback.
+- It checks Windows permissions, so a FAT32 or exFAT USB drive triggers the same silent fallback (seen with exFAT).
 
 The app can't check the target, so when a temp folder is set it shows: "This folder must already exist on the
 target, on an NTFS drive, with free space for the target's RAM. Otherwise Velociraptor uses the system temp

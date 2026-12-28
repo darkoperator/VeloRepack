@@ -220,3 +220,29 @@ Sign in as the standard user and run the collector from a normal PowerShell.
 | Failures to fix | |
 | Antivirus detections during any run | |
 | If no VM was available: was the decision to continue with this risk open? | |
+
+## Results of the early runs, 2026-12-28
+
+Windows 10 Enterprise 22H2 VM. Defender real-time protection was already off, so nothing here shows how
+antivirus treats a collector. Differences from the steps above: the VM stayed on an internal network,
+results were cleared between runs instead of reverting, and run 4 used a copy of F whose temp folder
+never existed. Runs 2 to 5 were made with fixed memory (see below). No collector built after the fix for
+files in use has been run yet.
+
+| Run | Result |
+|---|---|
+| 1 (A) | 187 s. All 17 artifacts have results, KAPE files and IIS logs from `C:` and `D:`, no VQL errors. **Memory image empty. Files in use skipped.** |
+| 2 (B) | Pass, 199 s. All 18 artifacts, every extra path from `C:` and `D:`, `unlisted.txt` absent, 4.4 GB memory image. |
+| 3 (F) | Pass, 212 s. Password needed and not in the logs, image written under `E:\VeloTemp`, only empty folders left there, `$MFT` from `C:`, `D:` and `E:`, `Windows.System.Pslist` not collected. 7-Zip warns "Headers Error" on the outer zip; all 5,099 files inside pass its test. |
+| 4 (missing temp folder) | Finished, 236 s, password works. The image went to the user's temp folder on `C:`, with no warning in the log. |
+| 5 (exFAT) | The log shows the exFAT folder being rejected and `C:` used, with no warning. The end of the run was **not** seen, because the remote session was lost. |
+| 6 (standard user) | Stops with "Velociraptor requires administrator level access". No zip. |
+
+**Memory image empty.** With Hyper-V dynamic memory, `PhysicalMemory.dd` had 0 bytes while the collection
+reported success. The original 0.74.5 collector and the official 0.77.6 exe did the same. With fixed memory
+the official exe captured everything. The log line to look for is `winpmem: The program issued a command but
+the command length is incorrect`. The likely cause is a limit on the number of memory ranges.
+
+**Files in use skipped.** The upstream `Windows.Triage.Targets` ignores files listed with 0 bytes, which is how
+Windows can list a file that is being written. A 30,000-byte log held open was skipped, and collected once that
+filter was removed. VeloRepack now embeds the definition without it. Extra paths were not affected.
