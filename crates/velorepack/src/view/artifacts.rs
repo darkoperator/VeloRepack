@@ -81,7 +81,7 @@ impl ArtifactFields {
 }
 
 /// Whether a single line would lose part of the text.
-fn has_lines(text: &str) -> bool {
+pub(super) fn has_lines(text: &str) -> bool {
     text.contains(['\n', '\r', '\t'])
 }
 

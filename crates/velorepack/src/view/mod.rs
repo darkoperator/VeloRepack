@@ -9,6 +9,7 @@ pub mod save_dialog;
 mod section;
 #[cfg(test)]
 mod tests;
+mod upload;
 
 use std::path::PathBuf;
 
@@ -142,7 +143,8 @@ impl AppState {
                         .child(self.artifacts_section(doc, cx))
                         .child(self.kape_section(doc, cx))
                         .child(self.behaviour_section(doc, cx))
-                        .child(self.limits_section(doc, cx)),
+                        .child(self.limits_section(doc, cx))
+                        .child(self.upload_section(doc, cx)),
                 )
                 .overflow_y_scrollbar(),
         )

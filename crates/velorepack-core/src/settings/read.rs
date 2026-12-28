@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use super::upload::read_upload;
 use super::{
     FilePolicy, HELD, HIGH_LEVEL, Limits, Protection, SCHEME, SCHEME_ARGS, Settings, Triage,
     string_list,
@@ -71,6 +72,7 @@ impl Settings {
             output_folder: c.param_text("OutputPrefix"),
             temp_folder,
             protection: read_protection(c),
+            upload: read_upload(c, cat),
             triage,
             extra_paths,
             artifacts,
@@ -161,7 +163,7 @@ pub fn truthy(value: &str) -> bool {
         .any(|t| value.eq_ignore_ascii_case(t))
 }
 
-fn text(value: Option<&Value>) -> String {
+pub(super) fn text(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
@@ -198,7 +200,7 @@ mod tests {
         assert_eq!(s.limits.filename_template, "Collection-%FQDN%-%TIMESTAMP%");
         assert!(s.limits.verbose && s.limits.require_admin && !s.limits.prompt);
         assert!(!s.limits.delete_on_exit);
-        assert!(s.validate().is_empty(), "{:?}", s.validate());
+        assert!(s.validate(&s).is_empty(), "{:?}", s.validate(&s));
     }
 
     #[test]

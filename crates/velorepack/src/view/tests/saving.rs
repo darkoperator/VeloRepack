@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui_kit::VisualTestContext;
 use tempfile::TempDir;
 use velorepack_core::base::BaseStore;
+use velorepack_core::catalog::Destination;
 use velorepack_core::config::CollectorConfig;
 use velorepack_core::container::read_block;
 use velorepack_core::save::{IfExists, Saved, Verifier, estimate};
@@ -418,6 +419,28 @@ fn password_absent_from_dialog(cx: &mut TestAppContext) {
 
     ui.save_as(&path);
     assert!(ui.there("saved-path"));
+    assert!(!ui.everything().contains(SECRET));
+}
+
+/// The dialog says where the results go, changed or not, but never with which credentials.
+#[gpui_kit::test]
+fn destination_in_save_dialog(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    ui.click("save");
+    assert_eq!(ui.words("review-destination"), "Local zip");
+    ui.click("save-cancel");
+    ui.state(|app| {
+        app.set_destination(Some(Destination::WebDav));
+        app.set_upload_arg("url", "https://dav.example.com/in");
+        app.set_upload_arg("basic_auth_password", SECRET);
+    });
+    ui.settle();
+    ui.click("save");
+    assert_eq!(ui.words("review-destination"), "WebDAV");
+    assert!(ui.shows("Upload destination: Local zip to WebDAV"));
+    assert!(ui.shows("Upload: URL: set to https://dav.example.com/in"));
+    assert!(ui.shows("Upload: Password: set"));
     assert!(!ui.everything().contains(SECRET));
 }
 

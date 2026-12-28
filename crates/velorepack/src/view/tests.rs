@@ -2,6 +2,7 @@
 
 mod detail;
 mod saving;
+mod upload;
 
 use std::fs;
 use std::path::PathBuf;

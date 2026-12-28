@@ -1,0 +1,731 @@
+use serde_json::{Value, json};
+
+use super::super::fixtures::{PEM, cat, private_key, read, upgraded};
+use super::super::{Change, Problem, changes};
+use super::*;
+use crate::config::semantically_equal;
+
+const SECRET: &str = "hunter2-secret";
+
+/// The fixture as some release built it for this destination.
+fn collector(destination: Destination, args: Value) -> CollectorConfig {
+    with_query(cat().collector_query(destination), args)
+}
+
+fn with_query(query: String, args: Value) -> CollectorConfig {
+    let mut c = upgraded();
+    c.set_collector_query(query);
+    c.set_param("target_args", args);
+    c
+}
+
+fn args_text(args: Value) -> Value {
+    json!(args.to_string())
+}
+
+fn written(c: &CollectorConfig) -> Value {
+    serde_json::from_str(c.param("target_args").unwrap().as_str().unwrap()).unwrap()
+}
+
+/// Changes the settings of `c` and writes them back.
+fn edit(c: &mut CollectorConfig, change: impl FnOnce(&mut Settings, &Settings)) {
+    let before = read(c);
+    let mut s = before.clone();
+    change(&mut s, &before);
+    s.apply(c, cat());
+}
+
+fn gcs_key() -> String {
+    json!({"type": "service_account", "project_id": "p", "private_key": SECRET}).to_string()
+}
+
+/// Arguments that are complete and well formed, with every field given.
+fn complete(destination: Destination) -> Vec<(&'static str, String)> {
+    let all: &[(&str, &str)] = match destination {
+        Destination::Zip => &[],
+        Destination::S3 => &[
+            ("bucket", "b"),
+            ("credentialsKey", SECRET),
+            ("credentialsSecret", SECRET),
+            ("credentialsToken", SECRET),
+            ("region", "eu-west-1"),
+            ("endpoint", "https://s3.example.com:9000"),
+            ("s3UploadRoot", "cases/"),
+            ("serverSideEncryption", "aws:kms"),
+            ("kmsEncryptionKey", SECRET),
+            ("noverifycert", "true"),
+        ],
+        Destination::Gcs => &[("bucket", "b"), ("GCSKey", "key")],
+        Destination::Azure => &[("sas_url", "https://a.example.com/c?sig=hunter2-secret")],
+        Destination::Smb => &[
+            ("server_address", r"\\srv\share"),
+            ("username", r"DOM\up"),
+            ("password", SECRET),
+        ],
+        Destination::Sftp => &[
+            ("endpoint", "sftp.example.com:22"),
+            ("user", "up"),
+            ("privatekey", "key"),
+            ("path", "/in"),
+            ("hostkey", "AAAA"),
+        ],
+        Destination::WebDav => &[
+            ("url", "https://dav.example.com/in"),
+            ("basic_auth_user", "up"),
+            ("basic_auth_password", SECRET),
+            ("user_agent", "x"),
+        ],
+    };
+    let value = |name: &str, value: &str| match name {
+        "GCSKey" => gcs_key(),
+        "privatekey" => private_key("OPENSSH PRIVATE KEY"),
+        _ => value.to_owned(),
+    };
+    all.iter().map(|(n, v)| (*n, value(n, v))).collect()
+}
+
+/// The fixture's settings switched to this destination with these arguments.
+fn switched(destination: Destination, args: &[(&'static str, String)]) -> (Settings, Settings) {
+    let before = read(&upgraded());
+    let mut s = before.clone();
+    s.set_destination(&before, Some(destination));
+    for (name, value) in args {
+        s.set_upload_arg(&before, name, value);
+    }
+    (before, s)
+}
+
+fn found(now: &Settings, before: &Settings, field: Field) -> Vec<(bool, String)> {
+    let problems = now.validate(before).into_iter();
+    let here = problems.filter(|p| p.field == field);
+    here.map(|p| (p.blocking, p.text)).collect()
+}
+
+/// The problems of one argument after replacing it in complete ones.
+fn with_value(d: Destination, name: &'static str, value: &str) -> Vec<bool> {
+    let mut args = complete(d);
+    args.retain(|(n, _)| *n != name);
+    args.push((name, value.into()));
+    let (before, s) = switched(d, &args);
+    let found = found(&s, &before, Field::Upload(name));
+    found.into_iter().map(|(blocking, _)| blocking).collect()
+}
+
+const BLOCKS: &[bool] = &[true];
+const WARNS: &[bool] = &[false];
+const FINE: &[bool] = &[];
+
+#[test]
+fn fields_follow_the_schema() {
+    for destination in Destination::ALL {
+        let fields = upload_fields(destination);
+        let given: Vec<_> = complete(destination).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(fields.iter().map(|f| f.name).collect::<Vec<_>>(), given);
+        // Every argument that the query reads, and no other.
+        let query = cat().collector_query(destination);
+        for field in fields {
+            assert!(
+                query
+                    .to_lowercase()
+                    .contains(&format!("args.{}", field.name).to_lowercase())
+            );
+        }
+    }
+    let secret: BTreeSet<&str> = Destination::ALL
+        .into_iter()
+        .flat_map(upload_fields)
+        .filter(|f| f.secret)
+        .map(|f| f.name)
+        .collect();
+    let expected = [
+        "GCSKey",
+        "basic_auth_password",
+        "credentialsKey",
+        "credentialsSecret",
+        "credentialsToken",
+        "kmsEncryptionKey",
+        "password",
+        "privatekey",
+        "sas_url",
+    ];
+    assert_eq!(secret.into_iter().collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn reads_each_destination() {
+    for destination in Destination::ALL {
+        let args = args_text(json!({"bucket": "b", "mine": 5}));
+        let upload = read(&collector(destination, args)).upload.unwrap();
+        assert_eq!(upload.destination, destination);
+        assert_eq!(upload.value("bucket"), "b");
+        assert_eq!(upload.value("mine"), "5");
+    }
+    // As 0.74.5 built it, before WebDAV existed.
+    let base = cat().collector_query(Destination::S3);
+    let old = cat()
+        .queries(Destination::S3)
+        .into_iter()
+        .find(|q| *q != base);
+    let c = with_query(old.unwrap().into(), json!("{}"));
+    assert_eq!(read(&c).upload.unwrap().destination, Destination::S3);
+}
+
+#[test]
+fn unchanged_destination_is_byte_identical() {
+    for args in [
+        json!("{ \"bucket\" : \"b\", \"noverifycert\": \"Y\", \"mine\": [1], \"region\": \"\" }"),
+        json!({"bucket": "b", "noverifycert": true, "mine": null, "endpoint": 7}),
+        json!(""),
+        json!(null),
+    ] {
+        for query in cat().queries(Destination::S3) {
+            let before = with_query(query.into(), args.clone());
+            let mut after = before.clone();
+            edit(&mut after, |s, _| s.output_folder = r"D:\Out".into());
+            assert_eq!(after.param("target_args"), before.param("target_args"));
+            assert_eq!(after.collector_query(), before.collector_query());
+            edit(&mut after, |s, _| s.output_folder.clear());
+            assert!(after.to_bytes() == before.to_bytes());
+        }
+    }
+}
+
+#[test]
+fn editing_one_argument_leaves_the_others_as_they_were() {
+    let args =
+        json!({"bucket": "b", "noverifycert": "Y", "mine": [1], "region": "", "endpoint": 7});
+    let mut c = collector(Destination::S3, args_text(args));
+    edit(&mut c, |s, before| s.set_upload_arg(before, "bucket", "c"));
+    assert_eq!(
+        written(&c),
+        json!({"bucket": "c", "noverifycert": "Y", "mine": [1], "region": "", "endpoint": 7})
+    );
+    edit(&mut c, |s, before| s.set_upload_arg(before, "endpoint", ""));
+    assert!(written(&c).get("endpoint").is_none());
+    edit(&mut c, |s, before| {
+        s.set_upload_arg(before, "noverifycert", "false")
+    });
+    assert_eq!(written(&c)["noverifycert"], json!(false));
+    edit(&mut c, |s, before| {
+        s.set_upload_arg(before, "noverifycert", "true")
+    });
+    assert_eq!(written(&c)["noverifycert"], json!(true));
+    assert_eq!(written(&c)["mine"], json!([1]));
+}
+
+/// VQL takes any text that is not empty for true, even "N".
+#[test]
+fn a_switch_is_read_the_way_the_query_does() {
+    for (value, on) in [
+        (json!(true), "true"),
+        (json!("Y"), "true"),
+        (json!("N"), "true"),
+        (json!("false"), "true"),
+        (json!(false), "false"),
+        (json!(""), "false"),
+        (json!(null), "false"),
+    ] {
+        let mut c = collector(Destination::S3, args_text(json!({"noverifycert": value})));
+        let original = c.clone();
+        assert_eq!(
+            read(&c).upload.unwrap().value("noverifycert"),
+            on,
+            "{value}"
+        );
+        // Switching it twice is no change.
+        edit(&mut c, |s, before| {
+            let other = if on == "true" { "false" } else { "true" };
+            s.set_upload_arg(before, "noverifycert", other);
+            assert!(s != before);
+            s.set_upload_arg(before, "noverifycert", on);
+            assert!(s == before);
+        });
+        assert!(c == original);
+    }
+}
+
+#[test]
+fn switching_uses_the_base_query_and_only_its_fields() {
+    let mut c = collector(
+        Destination::S3,
+        args_text(json!({"bucket": "b", "credentialsKey": SECRET, "mine": 1})),
+    );
+    for destination in Destination::ALL.into_iter().skip(1).rev() {
+        let args = complete(destination);
+        edit(&mut c, |s, before| {
+            s.set_destination(before, None);
+            assert!(s == before, "there is no query of its own to go back to");
+            s.set_destination(before, Some(destination));
+            for (name, value) in &args {
+                s.set_upload_arg(before, name, value);
+            }
+            s.set_upload_arg(before, "no_such_field", "x");
+        });
+        assert_eq!(c.collector_query(), cat().collector_query(destination));
+        let expected: Map<String, Value> = args
+            .into_iter()
+            .map(|(name, value)| {
+                let is_switch = name == "noverifycert";
+                (
+                    name.to_owned(),
+                    if is_switch { json!(true) } else { json!(value) },
+                )
+            })
+            .collect();
+        assert_eq!(written(&c), Value::Object(expected), "{destination:?}");
+        assert_eq!(read(&c).upload.unwrap().destination, destination);
+    }
+    edit(&mut c, |s, before| {
+        s.set_destination(before, Some(Destination::Zip))
+    });
+    assert_eq!(c.param("target_args"), Some(&json!("{}")));
+}
+
+#[test]
+fn empty_arguments_are_left_out() {
+    let mut c = upgraded();
+    edit(&mut c, |s, before| {
+        s.set_destination(before, Some(Destination::S3));
+        s.set_upload_arg(before, "bucket", "b");
+        s.set_upload_arg(before, "region", "x");
+        s.set_upload_arg(before, "region", "");
+        s.set_upload_arg(before, "noverifycert", "true");
+        s.set_upload_arg(before, "noverifycert", "false");
+    });
+    assert_eq!(written(&c), json!({"bucket": "b"}));
+}
+
+#[test]
+fn switching_back_restores_the_original_args() {
+    let args = json!({"bucket": "b", "noverifycert": "Y", "mine": [1]});
+    let original = collector(Destination::S3, args_text(args));
+    let mut c = original.clone();
+    edit(&mut c, |s, before| {
+        s.set_destination(before, Some(Destination::Sftp));
+        s.set_upload_arg(before, "user", "up");
+        s.set_destination(before, Some(Destination::S3));
+        assert!(s == before);
+    });
+    assert!(c.to_bytes() == original.to_bytes());
+}
+
+#[test]
+fn a_custom_query_is_kept_until_a_destination_is_chosen() {
+    let query = format!(
+        "{}\nSELECT 1 FROM scope()",
+        cat().collector_query(Destination::S3)
+    );
+    let edited = with_query(query, args_text(json!({"bucket": "b"})));
+    // The query is a standard one, but it is not all that runs.
+    let mut second = collector(Destination::Zip, json!("{}"));
+    let mut def = second.definition(COLLECTOR).unwrap().clone();
+    def["export"] = json!("LET X <= upload_s3(file='x')");
+    second.put_definition(def);
+    for original in [edited, second] {
+        assert_eq!(read(&original).upload, None);
+        let mut c = original.clone();
+        edit(&mut c, |s, before| {
+            s.set_upload_arg(before, "bucket", "x");
+            s.set_destination(before, Some(Destination::Azure));
+            s.set_destination(before, None);
+            assert!(s == before);
+        });
+        assert!(c.to_bytes() == original.to_bytes());
+
+        let mut chosen = Settings::read(&c, cat());
+        edit(&mut c, |s, before| {
+            s.set_destination(before, Some(Destination::Azure));
+            s.set_upload_arg(before, "sas_url", "https://a.example.com/c");
+            chosen = s.clone();
+        });
+        assert_eq!(
+            c.collector_query(),
+            cat().collector_query(Destination::Azure)
+        );
+        assert_eq!(c.definition(COLLECTOR).unwrap().get("export"), None);
+        assert_eq!(written(&c), json!({"sas_url": "https://a.example.com/c"}));
+        assert!(read(&c) == chosen);
+        // The other parameters are still there.
+        for name in ["Format", "Artifacts", "Parameters", "FilenameTemplate"] {
+            assert_eq!(c.param(name), original.param(name), "{name}");
+        }
+    }
+}
+
+#[test]
+fn an_absent_parameter_is_added_with_its_type() {
+    let mut c = upgraded();
+    let mut def = c.definition(COLLECTOR).unwrap().clone();
+    let params = def["parameters"].as_array_mut().unwrap();
+    params.retain(|p| p["name"] != "target_args");
+    c.put_definition(def);
+    edit(&mut c, |s, before| {
+        s.set_destination(before, Some(Destination::Azure));
+        s.set_upload_arg(before, "sas_url", "https://a.example.com/c");
+    });
+    let def = c.definition(COLLECTOR).unwrap();
+    let param = def["parameters"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&param["name"], &param["type"]),
+        (&json!("target_args"), &json!("json"))
+    );
+}
+
+#[test]
+fn what_is_written_reads_back() {
+    for destination in Destination::ALL {
+        let mut c = upgraded();
+        let (_, s) = switched(destination, &complete(destination));
+        s.apply(&mut c, cat());
+        assert!(read(&c) == s, "{destination:?}");
+        let again = CollectorConfig::parse(&c.to_bytes()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(semantically_equal(&c, &again), Ok(()));
+        let blocking = |p: &Problem| p.blocking;
+        assert!(
+            !s.validate(&read(&upgraded())).iter().any(blocking),
+            "{destination:?}"
+        );
+    }
+}
+
+#[test]
+fn required_fields_block() {
+    for destination in Destination::ALL {
+        for field in upload_fields(destination) {
+            for value in ["", "  "] {
+                let mut args = complete(destination);
+                args.retain(|(n, _)| *n != field.name);
+                args.push((field.name, value.into()));
+                let (before, s) = switched(destination, &args);
+                let missing = (true, format!("{} is required.", field.label));
+                let found = found(&s, &before, Field::Upload(field.name));
+                assert_eq!(found.contains(&missing), field.required, "{}", field.name);
+            }
+        }
+    }
+    // Also if the collector came like that.
+    let s = read(&collector(Destination::Smb, json!("{}")));
+    for name in ["server_address", "username", "password"] {
+        assert!(found(&s, &s, Field::Upload(name))[0].0, "{name}");
+    }
+}
+
+#[test]
+fn field_forms() {
+    use Destination::*;
+    for (destination, name) in [(Azure, "sas_url"), (WebDav, "url")] {
+        for value in [
+            "https://x.example.com/c?sp=c&sig=x",
+            "HTTPS://x",
+            "https://[::1]:8443/x",
+            "https://10.0.0.1:443",
+        ] {
+            assert_eq!(with_value(destination, name, value), FINE, "{value}");
+        }
+        assert_eq!(with_value(destination, name, "http://x/c"), WARNS);
+        for value in [
+            "x.example.com/c",
+            "ftp://x/c",
+            "https://",
+            "https:///c",
+            "https://?sig=x",
+            "https://:443/c",
+            "https://x:abc/",
+            "https://x:0/",
+            "https://a b/c",
+            "https:x",
+            " https://x/c",
+            "https://up:pw@x/c",
+        ] {
+            assert_eq!(with_value(destination, name, value), BLOCKS, "{value}");
+        }
+    }
+
+    for value in [r"\\srv\share", r"\\10.0.0.1:445\up$", r"\\srv\a share"] {
+        assert_eq!(with_value(Smb, "server_address", value), FINE, "{value}");
+    }
+    for value in [
+        r"srv\share",
+        r"\\srv",
+        r"\\srv\",
+        r"\\\share",
+        r"\\srv\share\sub",
+        "//srv/share",
+        r"C:\share",
+        r"\\srv\a|b",
+        "https://srv/share",
+    ] {
+        assert_eq!(with_value(Smb, "server_address", value), BLOCKS, "{value}");
+    }
+
+    for value in ["srv:22", "10.0.0.1:2222", "[::1]:22"] {
+        assert_eq!(with_value(Sftp, "endpoint", value), FINE, "{value}");
+    }
+    for value in [
+        "srv",
+        "srv:",
+        ":22",
+        "srv:0",
+        "srv:65536",
+        "srv:+22",
+        "sftp://srv:22",
+        "a@srv:22",
+        "::1:22",
+        "s v:22",
+    ] {
+        assert_eq!(with_value(Sftp, "endpoint", value), BLOCKS, "{value}");
+    }
+
+    for value in ["https://minio.example.com:9000", "s3.example.com"] {
+        assert_eq!(with_value(S3, "endpoint", value), FINE, "{value}");
+    }
+    assert_eq!(with_value(S3, "endpoint", "http://minio:9000"), WARNS);
+    assert_eq!(with_value(S3, "endpoint", "https://up:pw@minio"), BLOCKS);
+
+    for value in [
+        "{}",
+        "x",
+        r#"{"project_id": ""}"#,
+        r#"{"project_id": 5}"#,
+        r#"["project_id"]"#,
+    ] {
+        assert_eq!(with_value(Gcs, "GCSKey", value), BLOCKS, "{value}");
+    }
+}
+
+/// The start of the body of an OpenSSH key, up to the name of its cipher.
+fn openssh(encrypted: bool) -> String {
+    let start = ["b3BlbnNzaC1r", "ZXktdjEA"].concat();
+    let cipher = if encrypted {
+        "AAAACmFlczI1Ni1jdHIAAAAG"
+    } else {
+        "AAAABG5vbmUAAAAEbm9uZQAA"
+    };
+    private_key("OPENSSH PRIVATE KEY").replace("KEYBODY", &format!("{start}{cipher}\nKEYBODY"))
+}
+
+#[test]
+fn private_key_forms() {
+    let check = |value: &str| with_value(Destination::Sftp, "privatekey", value);
+    for kind in [
+        "PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+    ] {
+        assert_eq!(check(&private_key(kind)), FINE, "{kind}");
+        assert_eq!(
+            check(&private_key(kind).replace('\n', "\r\n")),
+            FINE,
+            "{kind}"
+        );
+    }
+    assert_eq!(check(&openssh(false)), FINE);
+    let old = private_key("RSA PRIVATE KEY").replace(
+        "KEYBODY",
+        "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nKEYBODY",
+    );
+    for value in [private_key("ENCRYPTED PRIVATE KEY"), old, openssh(true)] {
+        let mut args = complete(Destination::Sftp);
+        args[2].1 = value;
+        let (before, s) = switched(Destination::Sftp, &args);
+        let found = found(&s, &before, Field::Upload("privatekey"));
+        assert!(
+            matches!(&found[..], [(true, text)] if text.contains("passphrase")),
+            "{found:?}"
+        );
+    }
+    let key = private_key("PRIVATE KEY");
+    for value in [
+        "PuTTY-User-Key-File-3: ssh-ed25519".to_owned(),
+        PEM.to_owned(),
+        // Go reads the first block only.
+        format!("{PEM}{key}"),
+        key.replace("-----END PRIVATE KEY-----", ""),
+        key.replace("KEYBODY\n", ""),
+        key.replace("PRIVATE", "PUBLIC"),
+    ] {
+        assert_eq!(check(&value), BLOCKS);
+    }
+}
+
+#[test]
+fn s3_needs_key_and_secret_together() {
+    let check = |names: &[&'static str]| {
+        let mut args = vec![("bucket", "b".to_owned())];
+        args.extend(names.iter().map(|name| (*name, SECRET.to_owned())));
+        let (before, s) = switched(Destination::S3, &args);
+        found(&s, &before, Field::Upload("credentialsSecret"))
+    };
+    let (key, secret, token) = ("credentialsKey", "credentialsSecret", "credentialsToken");
+    for fine in [&[][..], &[key, secret], &[key, secret, token]] {
+        assert!(check(fine).is_empty(), "{fine:?}");
+    }
+    for half in [&[key][..], &[secret], &[token], &[key, token]] {
+        assert!(matches!(check(half)[..], [(true, _)]), "{half:?}");
+    }
+}
+
+/// It may work all the same, so only an edit is refused.
+#[test]
+fn a_malformed_value_the_collector_came_with_only_warns() {
+    let c = collector(
+        Destination::S3,
+        args_text(json!({"bucket": "b", "credentialsKey": SECRET, "endpoint": "https://a:b@c"})),
+    );
+    let before = read(&c);
+    for name in ["credentialsSecret", "endpoint"] {
+        let found = found(&before, &before, Field::Upload(name));
+        assert!(matches!(found[..], [(false, _)]), "{name}: {found:?}");
+    }
+    let mut s = before.clone();
+    s.set_upload_arg(&before, "endpoint", "https://a:c@c");
+    s.set_upload_arg(&before, "credentialsKey", "other");
+    for name in ["credentialsSecret", "endpoint"] {
+        assert!(found(&s, &before, Field::Upload(name))[0].0, "{name}");
+    }
+}
+
+#[test]
+fn delete_when_done_with_upload_warns() {
+    let warning = (
+        false,
+        "The collector deletes the zip even if the upload fails.".to_owned(),
+    );
+    let check = |destination: Destination, on: bool| {
+        let (before, mut s) = switched(destination, &complete(destination));
+        s.limits.delete_on_exit = on;
+        found(&s, &before, Field::Limits)
+    };
+    assert_eq!(check(Destination::Smb, true), [warning]);
+    assert!(check(Destination::Smb, false).is_empty());
+    assert!(check(Destination::Zip, true).is_empty());
+}
+
+#[test]
+fn upload_without_zip_protection_warns() {
+    let check = |destination: Destination, protection: Protection| {
+        let (before, mut s) = switched(destination, &complete(destination));
+        s.protection = protection;
+        found(&s, &before, Field::Protection)
+    };
+    assert!(matches!(
+        check(Destination::Sftp, Protection::None)[..],
+        [(false, _)]
+    ));
+    assert!(check(Destination::Sftp, Protection::Password("x".into())).is_empty());
+    assert!(check(Destination::Zip, Protection::None).is_empty());
+}
+
+#[test]
+fn empty_hostkey_warns() {
+    assert_eq!(with_value(Destination::Sftp, "hostkey", ""), WARNS);
+    assert_eq!(with_value(Destination::Sftp, "hostkey", "AAAA"), FINE);
+}
+
+#[test]
+fn noverifycert_warns() {
+    assert_eq!(with_value(Destination::S3, "noverifycert", "true"), WARNS);
+    assert_eq!(with_value(Destination::S3, "noverifycert", ""), FINE);
+}
+
+fn lines(before: &Settings, after: &Settings) -> Vec<String> {
+    let line = |c: Change| format!("{}: {}", c.label, c.detail);
+    let changes = changes(before, after, &upgraded(), cat());
+    changes.into_iter().map(line).collect()
+}
+
+#[test]
+fn changes_name_the_destination_and_each_field() {
+    let (before, s) = switched(Destination::Sftp, &complete(Destination::Sftp));
+    assert_eq!(
+        lines(&before, &s),
+        [
+            "Upload destination: Local zip to SFTP",
+            "Upload: Server: set to sftp.example.com:22",
+            "Upload: User name: set to up",
+            "Upload: Private key: set",
+            "Upload: Folder: set to /in",
+            "Upload: Host key: set to AAAA",
+        ]
+    );
+    assert_eq!(
+        lines(&s, &before),
+        ["Upload destination: SFTP to Local zip"]
+    );
+    let mut other = s.clone();
+    other.set_upload_arg(&before, "user", "down");
+    other.set_upload_arg(&before, "path", "");
+    other.set_upload_arg(&before, "privatekey", "other");
+    assert_eq!(
+        lines(&s, &other),
+        [
+            "Upload: User name: up to down",
+            "Upload: Private key: changed",
+            "Upload: Folder: removed",
+        ]
+    );
+    let (_, on) = switched(Destination::S3, &[("noverifycert", "true".into())]);
+    let (_, off) = switched(Destination::S3, &[]);
+    assert_eq!(
+        lines(&off, &on),
+        ["Upload: Skip the certificate check: off to on"]
+    );
+    let mut custom = before.clone();
+    custom.upload = None;
+    assert_eq!(
+        lines(&custom, &before),
+        ["Upload destination: Custom to Local zip"]
+    );
+}
+
+#[test]
+fn secrets_never_in_debug_changes_or_problems() {
+    let base = read(&upgraded());
+    for destination in Destination::ALL {
+        for field in upload_fields(destination).iter().filter(|f| !f.boolean) {
+            let hidden: &[String] = &match field.name {
+                name if field.secret => vec![
+                    SECRET.to_owned(),
+                    complete(destination)
+                        .into_iter()
+                        .find(|(n, _)| *n == name)
+                        .unwrap()
+                        .1,
+                ],
+                // Whatever the field, an address can hold a user name and a password.
+                _ => [
+                    "https://up:PW@x/",
+                    "https://x/?t=PW",
+                    "PW@srv:22",
+                    "sftp://PW@srv",
+                ]
+                .iter()
+                .filter(|v| v.contains("://") || ["url", "endpoint"].contains(&field.name))
+                .map(|v| v.replace("PW", SECRET))
+                .collect(),
+            };
+            for value in hidden {
+                let mut args = complete(destination);
+                args.retain(|(n, _)| *n != field.name);
+                args.push((field.name, value.clone()));
+                let (_, s) = switched(destination, &args);
+                assert!(is_private(field, value), "{}", field.name);
+                let (_, plain) = switched(destination, &complete(destination));
+                let problems = s.validate(&base);
+                let mut shown = format!("{s:?} {:?} {problems:?}", s.upload);
+                for (a, b) in [(&base, &s), (&s, &base), (&plain, &s), (&s, &plain)] {
+                    shown += &lines(a, b).join("\n");
+                }
+                assert!(!shown.contains(SECRET), "{}: {shown}", field.name);
+                assert!(!shown.contains("KEYBODY"), "{}", field.name);
+                assert!(shown.contains(field.name));
+            }
+        }
+    }
+    // An argument that this app doesn't know.
+    let c = collector(Destination::Smb, args_text(json!({"mine": SECRET})));
+    let s = read(&c);
+    let shown = format!("{s:?} {:?} {:?}", lines(&base, &s), lines(&s, &base));
+    assert!(shown.contains("mine") && !shown.contains(SECRET), "{shown}");
+}

@@ -16,6 +16,7 @@ pub enum Section {
     Kape,
     Behaviour,
     Limits,
+    Upload,
 }
 
 /// The limits that are whole numbers.

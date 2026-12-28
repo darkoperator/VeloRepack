@@ -24,6 +24,7 @@ impl Settings {
         if self.protection != old.protection {
             write_protection(&self.protection, c);
         }
+        self.apply_upload(&old, c, cat);
         self.apply_artifacts(&old, c, cat);
         self.apply_args(&old, c, cat);
         self.apply_limits(&old.limits, c);

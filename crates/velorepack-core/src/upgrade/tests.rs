@@ -45,7 +45,8 @@ fn sample_upgrade() {
     assert_eq!(serious(&notes), [""; 0]);
     assert!(has(&notes, "kape-converted"));
     assert!(has(&notes, &format!("renamed:{OLD_INTERFACES}")));
-    let problems = Settings::read(&c, cat()).validate();
+    let settings = Settings::read(&c, cat());
+    let problems = settings.validate(&settings);
     assert!(problems.iter().all(|p| !p.blocking), "{problems:?}");
 }
 
@@ -368,7 +369,7 @@ fn pgp_blocks() {
     let (c, notes) = upgraded(|c| c.set_param("encryption_scheme", json!("PGP")));
     let settings = Settings::read(&c, cat());
     assert_eq!(settings.protection, Protection::Unsupported("PGP".into()));
-    assert!(settings.validate().iter().any(|p| p.blocking));
+    assert!(settings.validate(&settings).iter().any(|p| p.blocking));
     // `validate` blocks until another choice is made; a Block note would never go away.
     assert_eq!(note(&notes, "pgp").severity, Severity::Info);
 }

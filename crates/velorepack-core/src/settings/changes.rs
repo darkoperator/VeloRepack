@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{FilePolicy, Protection, Settings, definition};
+use super::{FilePolicy, Protection, Settings, definition, upload};
 use crate::catalog::{Catalog, TRIAGE};
 use crate::config::CollectorConfig;
 
@@ -204,15 +204,16 @@ pub fn changes(
             add(label, from_to(on_off(old), on_off(new)));
         }
     }
+    upload::list_changes(before, after, &mut add);
     out
 }
 
-fn on_off(on: bool) -> &'static str {
+pub(super) fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
 /// What happened to a secret, where empty means there is none.
-fn secret_change(before: &str, after: &str) -> Option<&'static str> {
+pub(super) fn secret_change(before: &str, after: &str) -> Option<&'static str> {
     match (before.is_empty(), after.is_empty()) {
         _ if before == after => None,
         (true, _) => Some("set"),
@@ -279,7 +280,7 @@ mod tests {
             }
         });
         assert_eq!(Secret::from("hunter2").expose(), "hunter2");
-        let mut shown = format!("{after:?} {:?}", after.validate());
+        let mut shown = format!("{after:?} {:?}", after.validate(&before));
         for (from, to) in [(&before, &after), (&after, &before), (&after, &after)] {
             for change in changes(from, to, &upgraded(), cat()) {
                 shown += &format!("{} {}\n", change.label, change.detail);

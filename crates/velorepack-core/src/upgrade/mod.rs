@@ -13,6 +13,7 @@ mod fixtures;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use collector::{known_destination, standard_collector};
 pub use open::{Opened, open_bytes, open_path};
 
 use serde_json::{Map, Value};

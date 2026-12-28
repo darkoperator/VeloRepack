@@ -33,16 +33,16 @@ fn target(name: &str) -> SharedString {
 }
 
 impl<'a> Ui<'a> {
-    fn with_config(cx: &'a mut TestAppContext, config: &CollectorConfig) -> Self {
+    pub(super) fn with_config(cx: &'a mut TestAppContext, config: &CollectorConfig) -> Self {
         Self::tall_with(cx, (0, 74, 5), config)
     }
 
     /// With the sample open, in a window that has room for every section.
-    fn tall(cx: &'a mut TestAppContext, version: (u16, u16, u16)) -> Self {
+    pub(super) fn tall(cx: &'a mut TestAppContext, version: (u16, u16, u16)) -> Self {
         Self::tall_with(cx, version, &sample())
     }
 
-    fn tall_with(
+    pub(super) fn tall_with(
         cx: &'a mut TestAppContext,
         version: (u16, u16, u16),
         config: &CollectorConfig,
@@ -56,7 +56,7 @@ impl<'a> Ui<'a> {
     }
 
     /// Whether something with this id is drawn, on screen or not.
-    fn has(&mut self, id: impl Into<ElementId>) -> bool {
+    pub(super) fn has(&mut self, id: impl Into<ElementId>) -> bool {
         self.frame(|window, _| window.try_find(id).is_some())
     }
 
@@ -94,7 +94,7 @@ impl<'a> Ui<'a> {
     }
 
     /// Replaces what a field holds.
-    fn retype(&mut self, id: impl Into<ElementId>, text: &str) {
+    pub(super) fn retype(&mut self, id: impl Into<ElementId>, text: &str) {
         let id = id.into();
         if self.has("artifact-rows") {
             self.reveal(id.clone());
@@ -110,7 +110,12 @@ impl<'a> Ui<'a> {
         });
     }
 
-    async fn choose(&mut self, id: impl Into<ElementId>, steps: usize, value: &'static str) {
+    pub(super) async fn choose(
+        &mut self,
+        id: impl Into<ElementId>,
+        steps: usize,
+        value: &'static str,
+    ) {
         let id = id.into();
         let field = id.clone();
         if self.has("artifact-rows") {
@@ -135,19 +140,19 @@ impl<'a> Ui<'a> {
         self.settings().args.get(artifact)?.get(param).cloned()
     }
 
-    fn can_save(&mut self) -> bool {
+    pub(super) fn can_save(&mut self) -> bool {
         self.app.read_with(self.cx, |app, _| app.can_save())
     }
 
-    fn dirty(&mut self) -> bool {
+    pub(super) fn dirty(&mut self) -> bool {
         self.app.read_with(self.cx, |app, _| app.dirty())
     }
 
-    fn label(&mut self, id: &'static str) -> String {
+    pub(super) fn label(&mut self, id: &'static str) -> String {
         self.frame(|window, _| window.find(id).label().unwrap_or_default().to_owned())
     }
 
-    fn value(&mut self, id: impl Into<ElementId>) -> Option<String> {
+    pub(super) fn value(&mut self, id: impl Into<ElementId>) -> Option<String> {
         self.frame(|window, _| window.find(id).value().map(str::to_owned))
     }
 }

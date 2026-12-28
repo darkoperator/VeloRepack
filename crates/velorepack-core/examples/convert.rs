@@ -9,12 +9,13 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use serde_json::Value;
 use velorepack_core::Error;
 use velorepack_core::base::BaseStore;
-use velorepack_core::catalog::{Catalog, extra_paths_definition};
+use velorepack_core::catalog::{Catalog, Destination, extra_paths_definition};
 use velorepack_core::save::{IfExists, SaveRequest, save};
 use velorepack_core::settings::{
-    IisState, Protection, Settings, changes, normalise_drive, normalise_extra_path,
+    IisState, Protection, Settings, changes, normalise_drive, normalise_extra_path, upload_fields,
 };
 use velorepack_core::upgrade::{Severity, open_path};
 
@@ -25,6 +26,10 @@ const USAGE: &str = r"Usage: convert <in.exe> <out.exe> [options]
   --temp <folder>      temp folder on the target
   --output <folder>    folder on the target for the results
   --password-stdin     protect the zip with the first line piped into standard input
+  --upload <type>      send the zip to zip (stay local), s3, gcs, azure, smb, sftp or webdav.
+                       Pipe the arguments into standard input as a JSON object, after the
+                       password line if there is one. They replace the collector's own.
+                       zip has none
   --drives <C,D,E>     drives that the KAPE targets are collected from
   --iis                collect the IIS logs, unless a selected target already does
   --untick <artifact>  do not collect this artifact; repeatable. Unticking
@@ -35,6 +40,16 @@ const USAGE: &str = r"Usage: convert <in.exe> <out.exe> [options]
 A collector starts collecting as soon as it is run. Run <out.exe> only where that is wanted.
 ";
 
+const UPLOADS: [(&str, Destination); 7] = [
+    ("zip", Destination::Zip),
+    ("s3", Destination::S3),
+    ("gcs", Destination::Gcs),
+    ("azure", Destination::Azure),
+    ("smb", Destination::Smb),
+    ("sftp", Destination::Sftp),
+    ("webdav", Destination::WebDav),
+];
+
 #[derive(Debug, Default, PartialEq)]
 struct Options {
     input: PathBuf,
@@ -43,6 +58,7 @@ struct Options {
     extra_paths: Vec<String>,
     temp: Option<String>,
     password_stdin: bool,
+    upload: Option<Destination>,
     drives: Option<Vec<String>>,
     iis: bool,
     untick: Vec<String>,
@@ -100,6 +116,16 @@ fn parse(
                     "--drives needs drive letters separated by commas, such as C,D.",
                 )?);
             }
+            "--upload" => {
+                let kind = text()?;
+                let found = UPLOADS.iter().find(|(name, _)| *name == kind);
+                let names = UPLOADS.map(|(name, _)| name).join(", ");
+                options.upload = Some(
+                    found
+                        .map(|(_, destination)| *destination)
+                        .ok_or_else(|| format!("--upload needs one of {names}."))?,
+                );
+            }
             "--password-stdin" => options.password_stdin = true,
             "--iis" => options.iis = true,
             "--ack-all" => options.ack_all = true,
@@ -142,7 +168,7 @@ fn run(
 
 fn convert(
     options: &Options,
-    input: Option<&mut dyn BufRead>,
+    mut input: Option<&mut dyn BufRead>,
     out: &mut dyn Write,
 ) -> Result<(), Box<dyn StdError>> {
     let dest = &options.output;
@@ -151,23 +177,42 @@ fn convert(
         return Err(Error::OutputExists { path: dest.clone() }.into());
     }
     let password = if options.password_stdin {
+        let input = input.as_deref_mut();
         let input = input.ok_or("Pipe the password in: typed here, it would show on screen.")?;
         Some(read_password(input)?)
     } else {
         None
+    };
+    let upload = match options.upload {
+        None => None,
+        Some(Destination::Zip) => Some((Destination::Zip, Vec::new())),
+        Some(destination) => {
+            let input = input.ok_or(
+                "Pipe the upload arguments in: typed here, credentials would show on screen.",
+            )?;
+            Some((destination, read_upload_args(input, destination)?))
+        }
     };
 
     let cat = Catalog::builtin();
     let opened = open_path(&options.input, cat)
         .map_err(|e| format!("Can't open {}: {e}", options.input.display()))?;
     let before = Settings::read(&opened.config, cat);
-    let settings = edited(&before, options, password, cat)?;
+    let mut settings = edited(&before, options, password, cat)?;
+    if let Some((destination, args)) = upload {
+        settings.set_destination(&before, Some(destination));
+        for field in upload_fields(destination) {
+            let given = args.iter().find(|(name, _)| name == field.name);
+            let value = given.map_or("", |(_, value)| value);
+            settings.set_upload_arg(&before, field.name, value);
+        }
+    }
 
     for note in &opened.notes {
         writeln!(out, "Note ({:?}): {}", note.severity, note.text)?;
     }
     // Blocking problems are left to `save`, which names the setting.
-    for problem in settings.validate().iter().filter(|p| !p.blocking) {
+    for problem in settings.validate(&before).iter().filter(|p| !p.blocking) {
         writeln!(out, "Warning: {}", problem.text)?;
     }
     if options.iis && settings.triage.is_some() {
@@ -299,6 +344,47 @@ fn read_password(input: &mut dyn BufRead) -> io::Result<String> {
     Ok(line.trim_start_matches('\u{feff}').into())
 }
 
+/// Reads `target_args`. Errors never repeat what was piped in.
+fn read_upload_args(
+    input: &mut dyn BufRead,
+    destination: Destination,
+) -> Result<Vec<(String, String)>, String> {
+    let mut json = Vec::new();
+    input
+        .read_to_end(&mut json)
+        .map_err(|e| format!("Can't read the upload arguments: {e}"))?;
+    let json = String::from_utf8_lossy(&json);
+    let args = serde_json::from_str(json.trim_start_matches('\u{feff}'));
+    let Ok(Value::Object(args)) = args else {
+        return Err("The upload arguments are not a JSON object.".into());
+    };
+    let fields = upload_fields(destination);
+    args.into_iter()
+        .map(|(name, value)| {
+            let Some(field) = fields.iter().find(|f| f.name == name) else {
+                let names: Vec<_> = fields.iter().map(|f| f.name).collect();
+                let names = names.join(", ");
+                return Err(format!("The upload arguments can only be {names}."));
+            };
+            match value {
+                Value::Bool(on) if field.boolean => Ok((name, on.to_string())),
+                Value::String(text) if !field.boolean => Ok((name, text)),
+                _ => {
+                    let kind = if field.boolean {
+                        "true or false"
+                    } else {
+                        "text"
+                    };
+                    Err(format!(
+                        "The upload argument {} must be {kind}.",
+                        field.name
+                    ))
+                }
+            }
+        })
+        .collect()
+}
+
 /// Says why nothing was saved and returns the exit code.
 fn failure(error: &(dyn StdError + 'static), out: &mut dyn Write) -> u8 {
     // Nothing is left to do if the message can't be written.
@@ -368,6 +454,8 @@ mod tests {
             "--temp",
             r"E:\Temp",
             "--password-stdin",
+            "--upload",
+            "sftp",
             "--drives",
             "c,D:,e:\\",
             "--iis",
@@ -388,6 +476,7 @@ mod tests {
             extra_paths: vec![r"D:\a".into(), r"E:\b\".into()],
             temp: Some(r"E:\Temp".into()),
             password_stdin: true,
+            upload: Some(Destination::Sftp),
             drives: Some(vec!["C:".into(), "D:".into(), "E:".into()]),
             iis: true,
             untick: vec!["One".into(), "Two".into()],
@@ -419,6 +508,8 @@ mod tests {
             &["a", "b", "--temp", "--iis"],
             &["a", "b", "--drives", "C,hunter2"],
             &["a", "b", "--drives", ""],
+            &["a", "b", "--upload", "hunter2"],
+            &["a", "b", "--upload"],
         ] {
             let error = parsed(&[&base[..], line].concat()).unwrap_err();
             assert!(!error.contains("hunter2"), "{error}");
@@ -459,6 +550,79 @@ mod tests {
         let (code, out) = printed(&line, None);
         assert_eq!(code, 1);
         assert!(out.contains("Pipe"), "{out}");
+    }
+
+    #[test]
+    fn upload_arguments_are_not_typed_at_a_terminal() {
+        let line = ["in.exe", "out.exe", "--base", "x", "--upload", "smb"];
+        let (code, out) = printed(&line, None);
+        assert_eq!(code, 1);
+        assert!(out.contains("Pipe"), "{out}");
+    }
+
+    #[test]
+    fn upload_arguments_follow_the_password() {
+        let mut input = "pw\r\n{\"bucket\": \"b\",\n \"noverifycert\": true}\r\n".as_bytes();
+        assert_eq!(read_password(&mut input).unwrap(), "pw");
+        let expected = [("bucket", "b"), ("noverifycert", "true")];
+        let expected = expected.map(|(n, v)| (n.to_owned(), v.to_owned()));
+        assert_eq!(
+            read_upload_args(&mut input, Destination::S3),
+            Ok(expected.into())
+        );
+    }
+
+    #[test]
+    fn bad_upload_arguments_are_refused_without_repeating_them() {
+        for input in [
+            "",
+            "hunter2",
+            r#""hunter2""#,
+            r#"["hunter2"]"#,
+            r#"{"hunter2": "x"}"#,
+            r#"{"username": "hunter2"}"#,
+            r#"{"bucket": ["hunter2"]}"#,
+            r#"{"bucket": true}"#,
+            r#"{"noverifycert": "hunter2"}"#,
+            r#"{"bucket": "hunter2""#,
+        ] {
+            let error = read_upload_args(&mut input.as_bytes(), Destination::S3).unwrap_err();
+            assert!(!error.contains("hunter2"), "{error}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs VELOREPACK_BASE_EXE and VELOREPACK_SAMPLE"]
+    fn real_upload_never_prints_its_credentials() {
+        const PASSWORD: &str = "not-to-be-printed 7f3a";
+        let var = |name| std::env::var_os(name).expect(name);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("converted.exe");
+        let mut line = vec![var("VELOREPACK_SAMPLE"), dest.clone().into()];
+        line.extend(args(&["--password-stdin", "--upload", "smb"]));
+        let upload = serde_json::json!({
+            "server_address": r"\\srv\up", "username": "up", "password": PASSWORD,
+        });
+        let input = format!("{PASSWORD}\n{upload}\n");
+        let mut out = Vec::new();
+        let base = Some(var("VELOREPACK_BASE_EXE"));
+        let code = run(line, base, Some(&mut input.as_bytes()), &mut out);
+        let out = String::from_utf8(out).unwrap();
+        println!("{out}");
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains(PASSWORD), "{out}");
+        for part in [
+            "Local zip to SMB share",
+            "Upload: Password: set",
+            "Zip password: set",
+        ] {
+            assert!(out.contains(part), "{out}");
+        }
+        let cat = Catalog::builtin();
+        let saved = open_path(&dest, cat).unwrap_or_else(|e| panic!("{e}"));
+        let upload = Settings::read(&saved.config, cat).upload.unwrap();
+        assert_eq!(upload.destination, Destination::Smb);
+        assert!(upload.value("password") == PASSWORD);
     }
 
     #[test]

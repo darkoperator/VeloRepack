@@ -9,10 +9,10 @@ use std::process::Command;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use velorepack_core::base::{BaseExe, BaseStore};
-use velorepack_core::catalog::{Catalog, extra_paths_definition};
+use velorepack_core::catalog::{Catalog, Destination, extra_paths_definition};
 use velorepack_core::config::CollectorConfig;
 use velorepack_core::save::{IfExists, SaveRequest, Saved, estimate, save};
-use velorepack_core::settings::{Protection, Settings};
+use velorepack_core::settings::{Protection, Settings, upload_fields};
 use velorepack_core::upgrade::{Opened, open_path};
 
 const BASE_SHA256: &str = "7b7e345f920fdb5cce6929f65be94e581d292d6f9d834d9c65b9cacbad732863";
@@ -139,6 +139,8 @@ impl Sample {
         let folder = self.dir.path().join("out");
         fs::create_dir_all(&folder).unwrap();
         let dest = folder.join("saved.exe");
+        // From an earlier save.
+        let _ = fs::remove_file(&dest);
         let expected = estimate(&bytes, &self.opened.config, settings, Catalog::builtin());
         let saved = save(
             &bytes,
@@ -212,6 +214,57 @@ fn sample_all_five_changes() {
     assert_eq!(readback.artifacts().len(), 18);
     // And everything else.
     assert!(Settings::read(&readback, Catalog::builtin()) == settings);
+}
+
+/// A value with characters that JSON or YAML could mangle, in the form that the field needs.
+fn awkward(field: &str) -> String {
+    const ODD: &str = "ü'\" \\n %TEMP% : # - {x}, 日本\t ";
+    // Put together here, so that nothing that looks like a key is in the source.
+    let pem = |kind: &str| format!("-----BEGIN {kind}-----\r\nab+/=\r\n-----END {kind}-----\r\n");
+    match field {
+        "GCSKey" => {
+            let key = json!({"project_id": ODD, "private_key": pem(&["PRIVATE", "KEY"].join(" "))});
+            serde_json::to_string_pretty(&key).unwrap()
+        }
+        "privatekey" => pem(&["OPENSSH", "PRIVATE", "KEY"].join(" ")),
+        "sas_url" | "url" => {
+            "https://x.example.com:8443/ü'\"%20\\c?sp=c&sig=a%2Bb%3D&x={y}#z".into()
+        }
+        "endpoint" => "[2001:db8::1]:2222".into(),
+        "server_address" => r"\\10.0.0.1:445\ü 'x', {y}$ #1".into(),
+        "noverifycert" => "true".into(),
+        _ => format!(" {field} {ODD}"),
+    }
+}
+
+/// Only saved and read back: nothing is uploaded or contacted.
+#[test]
+#[ignore = "needs VELOREPACK_BASE_EXE and VELOREPACK_SAMPLE"]
+fn every_destination_survives_awkward_values() {
+    let sample = Sample::open();
+    let before = sample.settings();
+    for destination in Destination::ALL {
+        let mut settings = before.clone();
+        settings.set_destination(&before, Some(destination));
+        let mut expected = json!({});
+        for field in upload_fields(destination) {
+            let value = awkward(field.name);
+            settings.set_upload_arg(&before, field.name, &value);
+            expected[field.name] = match field.boolean {
+                true => json!(true),
+                false => json!(value),
+            };
+        }
+        let (_, readback) = sample.save(&settings);
+        let query = Catalog::builtin().collector_query(destination);
+        assert_eq!(readback.collector_query().trim(), query.trim());
+        if destination != Destination::Zip {
+            let args: Value = serde_json::from_str(&readback.param_text("target_args")).unwrap();
+            assert!(args == expected, "{destination:?}");
+        }
+        assert!(Settings::read(&readback, Catalog::builtin()) == settings);
+        println!("{destination:?}: read back as intended");
+    }
 }
 
 /// Velociraptor must hand these fields back as they are, or saving such a collector would be

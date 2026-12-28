@@ -98,6 +98,30 @@ pub enum Destination {
     WebDav,
 }
 
+impl Destination {
+    pub const ALL: [Self; 7] = [
+        Self::Zip,
+        Self::S3,
+        Self::Gcs,
+        Self::Azure,
+        Self::Smb,
+        Self::Sftp,
+        Self::WebDav,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Zip => "Local zip",
+            Self::S3 => "Amazon S3 or compatible",
+            Self::Gcs => "Google Cloud Storage",
+            Self::Azure => "Azure",
+            Self::Smb => "SMB share",
+            Self::Sftp => "SFTP",
+            Self::WebDav => "WebDAV",
+        }
+    }
+}
+
 /// A `Collector` query as some releases built it.
 #[derive(Deserialize)]
 struct Template {
@@ -226,6 +250,13 @@ impl Catalog {
             .clone()
     }
 
+    /// Every query that some known release built for this destination.
+    #[cfg(test)]
+    pub(crate) fn queries(&self, d: Destination) -> Vec<&str> {
+        let templates = self.templates.iter().filter(|t| t.destination == d);
+        templates.map(|t| t.query.as_str()).collect()
+    }
+
     /// The base release's replacement for `Generic.Utils.FetchBinary`.
     pub fn fetch_binary_query(&self) -> &str {
         &self.fetch_binary
@@ -281,16 +312,6 @@ mod tests {
     use super::*;
     use crate::base::hex;
     use crate::test_support::{sample, upstream_triage};
-
-    const ALL: [Destination; 7] = [
-        Destination::Zip,
-        Destination::S3,
-        Destination::Gcs,
-        Destination::Azure,
-        Destination::Smb,
-        Destination::Sftp,
-        Destination::WebDav,
-    ];
 
     fn cat() -> &'static Catalog {
         Catalog::builtin()
@@ -349,7 +370,7 @@ mod tests {
 
     #[test]
     fn every_destination_round_trips() {
-        for d in ALL {
+        for d in Destination::ALL {
             assert_eq!(cat().recognise(&cat().collector_query(d)), Some(d), "{d:?}");
         }
     }

@@ -57,9 +57,7 @@ fn fetch_binary_params() -> [Param; 6] {
 
 pub(super) fn rebuild(c: &mut CollectorConfig, cat: &Catalog, notes: &mut Notes) {
     let old = c.definition(COLLECTOR);
-    let known = old
-        .filter(|def| only_has_a_query(def))
-        .and_then(|_| cat.recognise(c.collector_query()));
+    let known = known_destination(c, cat);
     let destination = known.unwrap_or_else(|| old.map_or(Destination::Zip, uploads_to));
     if known.is_some() {
         notes.info(
@@ -120,7 +118,7 @@ pub(super) fn rebuild(c: &mut CollectorConfig, cat: &Catalog, notes: &mut Notes)
     }
 
     let query = cat.collector_query(destination);
-    let collector = definition(COLLECTOR, old, &collector_params(), &query);
+    let collector = standard_collector(old, &query);
     let fetch = definition(
         FETCH_BINARY,
         c.definition(FETCH_BINARY),
@@ -129,6 +127,18 @@ pub(super) fn rebuild(c: &mut CollectorConfig, cat: &Catalog, notes: &mut Notes)
     );
     c.put_definition(collector);
     c.put_definition(fetch);
+}
+
+/// The destination, if the collector runs exactly what some known release built.
+pub(crate) fn known_destination(c: &CollectorConfig, cat: &Catalog) -> Option<Destination> {
+    c.definition(COLLECTOR)
+        .filter(|def| only_has_a_query(def))
+        .and_then(|_| cat.recognise(c.collector_query()))
+}
+
+/// The `Collector` definition running `query` alone, with the parameters that `old` has.
+pub(crate) fn standard_collector(old: Option<&Value>, query: &str) -> Value {
+    definition(COLLECTOR, old, &collector_params(), query)
 }
 
 /// A definition with the base's parameters and query, keeping the parameters `old` has.

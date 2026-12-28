@@ -6,6 +6,7 @@ pub mod base;
 pub mod detail;
 pub mod saving;
 pub mod space;
+pub mod upload;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,7 @@ use base::Base;
 use detail::Detail;
 use saving::{Dialog, Next};
 use space::Space;
+use upload::UploadState;
 
 /// The drives that always have a checkbox.
 const COMMON_DRIVES: [&str; 3] = ["C:", "D:", "E:"];
@@ -129,6 +131,7 @@ pub struct AppState {
     pub error: Option<String>,
     pub quick: Quick,
     pub detail: Detail,
+    pub upload: UploadState,
     /// The input fields. The view creates them for each opened collector.
     pub form: Option<Form>,
     /// Reading a collector. Dropping it discards the result.
@@ -201,6 +204,7 @@ impl AppState {
             Ok(opened) => {
                 let before = Settings::read(&opened.config, Catalog::builtin());
                 self.quick = Quick::default();
+                self.upload = UploadState::default();
                 let used = before.triage.iter().flat_map(|t| &t.drives);
                 for drive in used.map(String::as_str).chain(COMMON_DRIVES) {
                     self.offer_drive(drive);
@@ -264,7 +268,11 @@ impl AppState {
             !typed_wrong
                 && doc.opened.view_only.is_none()
                 && !doc.opened.notes.iter().any(|note| blocked(note.severity))
-                && !doc.now.validate().iter().any(|problem| problem.blocking)
+                && !doc
+                    .now
+                    .validate(&doc.before)
+                    .iter()
+                    .any(|problem| problem.blocking)
         })
     }
 

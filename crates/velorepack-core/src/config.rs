@@ -100,6 +100,20 @@ impl CollectorConfig {
             .insert("default".into(), default.into());
     }
 
+    /// What the upload function of the query is given.
+    pub fn target_args(&self) -> Map<String, Value> {
+        match self.param("target_args").map(decoded) {
+            Some(Value::Object(args)) => args,
+            _ => Map::new(),
+        }
+    }
+
+    pub fn set_target_args(&mut self, args: &Map<String, Value>) {
+        let default = Value::Object(args.clone()).to_string();
+        self.param_entry("target_args", Some("json"))
+            .insert("default".into(), default.into());
+    }
+
     pub fn definition(&self, name: &str) -> Option<&Value> {
         named(self.definitions(), name)
     }

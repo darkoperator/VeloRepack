@@ -309,7 +309,8 @@ mod tests {
         assert_eq!(opened.view_only, None);
         assert_eq!(opened.config.artifacts().len(), 17);
         assert_eq!(serious(&opened.notes), [""; 0]);
-        let problems = Settings::read(&opened.config, cat()).validate();
+        let settings = Settings::read(&opened.config, cat());
+        let problems = settings.validate(&settings);
         assert!(problems.iter().all(|p| !p.blocking), "{problems:?}");
     }
 }

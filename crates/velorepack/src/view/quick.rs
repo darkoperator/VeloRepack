@@ -20,6 +20,7 @@ use super::artifacts::ArtifactFields;
 use super::behaviour::TriageFields;
 use super::limits::LimitFields;
 use super::section::list_height;
+use super::upload::UploadFields;
 use super::{Row, Tone, choose_file, message, row, text};
 use crate::state::detail::Detail;
 use crate::state::{AppState, Doc, ProtectionKind, drive_name, file_name, same_drive};
@@ -36,6 +37,7 @@ pub struct Form {
     pub(super) artifacts: ArtifactFields,
     pub(super) triage: TriageFields,
     pub(super) limits: LimitFields,
+    pub(super) upload: UploadFields,
     pub(super) list_height: Pixels,
     /// One per extra path, in the same order.
     extra_paths: Vec<(Entity<InputState>, Subscription)>,
@@ -48,12 +50,8 @@ impl Form {
         self.artifacts.forget(artifact);
     }
 
-    fn new(
-        now: &Settings,
-        detail: &Detail,
-        window: &mut Window,
-        cx: &mut Context<AppState>,
-    ) -> Self {
+    fn new(doc: &Doc, detail: &Detail, window: &mut Window, cx: &mut Context<AppState>) -> Self {
+        let now = &doc.now;
         let output = field(&now.output_folder, "The folder it is run from", window, cx);
         let temp = field(&now.temp_folder, "The system temp folder", window, cx);
         let drive = field("", "F", window, cx);
@@ -90,6 +88,7 @@ impl Form {
             artifacts: ArtifactFields::new(window, cx),
             triage: TriageFields::new(now, window, cx),
             limits: LimitFields::new(&now.limits, detail, window, cx),
+            upload: UploadFields::new(doc, window, cx),
             list_height: list_height(window),
             extra_paths: Vec::new(),
             _subscriptions: subscriptions,
@@ -205,7 +204,7 @@ impl AppState {
         let is_new = self.form.is_none();
         let form = self
             .form
-            .get_or_insert_with(|| Form::new(&doc.now, &self.detail, window, cx));
+            .get_or_insert_with(|| Form::new(doc, &self.detail, window, cx));
         for path in &doc.now.extra_paths[form.extra_paths.len()..] {
             let input = form.add_extra_path(path, window, cx).clone();
             if !is_new {
@@ -214,6 +213,7 @@ impl AppState {
         }
         form.list_height = list_height(window);
         form.triage.sync(&doc.now, window, cx);
+        form.upload.sync(&doc.now, window, cx);
         let masked = !self.quick.password_shown;
         form.password.update(cx, |input, cx| {
             if input.presentation().is_masked() != masked {
@@ -490,7 +490,7 @@ impl AppState {
 /// Reads the chosen file in the background. What it holds is checked with the other settings.
 fn read_certificate(this: &mut AppState, path: PathBuf, cx: &mut Context<AppState>) {
     let name = file_name(&path);
-    let content = cx.background_spawn(async move { read_small_file(&path) });
+    let content = cx.background_spawn(async move { read_small_file(&path, "certificate") });
     this.await_certificate(cx.spawn(async move |this, cx| {
         let content = content.await;
         let _ = this.update(cx, |app, cx| {
@@ -500,23 +500,23 @@ fn read_certificate(this: &mut AppState, path: PathBuf, cx: &mut Context<AppStat
     }));
 }
 
-/// Anything that is not text is not a PEM file either, so it needs no error of its own.
-fn read_small_file(path: &Path) -> Result<String, String> {
+/// Anything that is not text is no certificate or key either, so it needs no error of its own.
+pub(super) fn read_small_file(path: &Path, kind: &str) -> Result<String, String> {
     use std::io::Read as _;
     const LIMIT: u64 = 1024 * 1024;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
-        .map_err(|error| format!("The certificate file can't be read: {error}"))?;
+        .map_err(|error| format!("The {kind} file can't be read: {error}"))?;
     if bytes.len() as u64 > LIMIT {
-        return Err("This file is too large to be a certificate.".into());
+        return Err(format!("This file is too large to be a {kind}."));
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The messages about the settings whose field `belongs` here.
 pub(super) fn problems(doc: &Doc, belongs: impl Fn(Field) -> bool, cx: &App) -> Vec<AnyElement> {
-    let found = doc.now.validate().into_iter().enumerate();
+    let found = doc.now.validate(&doc.before).into_iter().enumerate();
     found
         .filter(|(_, problem)| belongs(problem.field))
         .map(|(i, problem)| {

@@ -19,6 +19,7 @@ use velorepack_core::save::Saved;
 use velorepack_core::upgrade::Severity;
 
 use super::section::{check, muted};
+use super::upload::destination_title;
 use super::{Tone, banner, message, text};
 use crate::state::AppState;
 use crate::state::saving::{Dialog, Next};
@@ -190,6 +191,11 @@ impl AppState {
         v_flex()
             .gap_5()
             .child(part("Your changes").child(changes))
+            .child(
+                part("Where the results go").child(
+                    text("review-destination", destination_title(&doc.now).into()).text_sm(),
+                ),
+            )
             .when(!to_tick.is_empty(), |this| {
                 this.child(part("Confirm these upgrade notes").children(to_tick))
             })

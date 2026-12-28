@@ -1,6 +1,6 @@
 //! What is wrong with the settings, and the accepted forms of drives and paths.
 
-use super::{Protection, Settings};
+use super::{Protection, Settings, upload};
 use crate::catalog::{EXTRA_PATHS_NAME as EXTRA, TRIAGE};
 
 /// Something wrong with the settings. A blocking problem prevents saving.
@@ -22,6 +22,8 @@ pub enum Field {
     ExtraPath(usize),
     Artifacts,
     Limits,
+    /// The field of the upload destination.
+    Upload(&'static str),
 }
 
 const TEMP_WARNING: &str = "This folder must already exist on the target, on an NTFS drive, with \
@@ -29,7 +31,9 @@ const TEMP_WARNING: &str = "This folder must already exist on the target, on an 
                             system temp folder.";
 
 impl Settings {
-    pub fn validate(&self) -> Vec<Problem> {
+    /// `before` are the settings the collector came with. What it came with is not refused for
+    /// its form alone: it may work all the same.
+    pub fn validate(&self, before: &Settings) -> Vec<Problem> {
         let mut problems = Vec::new();
         let mut add = |field, blocking, text: &str| {
             problems.push(Problem {
@@ -148,6 +152,7 @@ impl Settings {
                 "The output format is not csv or jsonl. It is kept as it is.",
             );
         }
+        upload::check(self, before, &mut add);
         problems
     }
 }
@@ -280,7 +285,7 @@ mod tests {
     /// The problems found after `change`, as (blocking, text), for one field.
     fn problems(field: Field, change: impl FnOnce(&mut Settings)) -> Vec<(bool, String)> {
         settings(change)
-            .validate()
+            .validate(&settings(|_| {}))
             .into_iter()
             .filter(|p| p.field == field)
             .map(|p| (p.blocking, p.text))

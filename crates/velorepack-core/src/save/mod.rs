@@ -214,8 +214,9 @@ fn check_request(
     }
 
     let mut invalid = Vec::new();
-    let mut problems = req.settings.validate();
-    problems.extend(Settings::read(intended, cat).validate());
+    let before = Settings::read(req.config, cat);
+    let mut problems = req.settings.validate(&before);
+    problems.extend(Settings::read(intended, cat).validate(&before));
     for problem in problems.iter().filter(|p| p.blocking) {
         let name = field_name(problem.field);
         if !invalid.contains(&name) {
@@ -253,6 +254,7 @@ fn field_name(field: Field) -> String {
         Field::ExtraPath(i) => return format!("extra path {}", i + 1),
         Field::Artifacts => "artifacts",
         Field::Limits => "limits and format",
+        Field::Upload(_) => "upload destination",
     }
     .into()
 }

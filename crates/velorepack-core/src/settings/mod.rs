@@ -8,6 +8,7 @@ mod changes;
 mod iis;
 mod params;
 mod read;
+mod upload;
 mod validate;
 
 #[cfg(test)]
@@ -16,6 +17,7 @@ mod fixtures;
 pub use changes::{Change, changes};
 pub use params::{Control, Listed, choices_in, definition, has_own_control, listed, param_fault};
 pub use read::truthy;
+pub use upload::{Upload, UploadField, is_private, upload_fields};
 pub use validate::{Field, Problem, normalise_drive, normalise_extra_path};
 
 use std::collections::BTreeMap;
@@ -116,6 +118,9 @@ pub struct Settings {
     /// Empty means the system temp folder.
     pub temp_folder: String,
     pub protection: Protection,
+    /// Where the zip goes. `None` if the collector has a main query of its own, which is kept
+    /// with its arguments until a destination is chosen.
+    pub upload: Option<Upload>,
     /// Whether `Windows.Triage.Targets` is collected. This, not `artifacts`, decides it.
     pub triage: Option<Triage>,
     pub extra_paths: Vec<String>,
@@ -149,6 +154,7 @@ impl fmt::Debug for Settings {
             .field("output_folder", &self.output_folder)
             .field("temp_folder", &self.temp_folder)
             .field("protection", &self.protection)
+            .field("upload", &self.upload)
             .field("triage", &self.triage)
             .field("extra_paths", &self.extra_paths)
             .field("artifacts", &self.artifacts)

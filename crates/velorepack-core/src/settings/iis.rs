@@ -259,9 +259,9 @@ mod tests {
             let mut s = read(&defaulted(default));
             assert_eq!(s.iis(), IisState::IncludedBy("ServerTriage"));
             assert!(
-                s.validate().iter().all(|p| !p.blocking),
+                s.validate(&s).iter().all(|p| !p.blocking),
                 "{:?}",
-                s.validate()
+                s.validate(&s)
             );
             s.set_iis(false, cat());
             assert!(s.triage.is_some());
