@@ -61,8 +61,26 @@ mod tests {
         ] {
             assert!(notices.contains(part), "{part}");
         }
-        // The notices name seahash's authors, as it comes without a copyright line. Any other
+        // The notices name the authors of these, as they come without a licence text. Any other
         // crate needs its own text, see about.toml.
+        let (before, _) = notices.split_once("<year>").unwrap();
+        let (_, users) = before.rsplit_once("Used by:").unwrap();
+        let mut users: Vec<&str> = users
+            .lines()
+            .filter_map(|line| line.strip_prefix("  ")?.split(' ').next())
+            .collect();
+        users.dedup();
+        users.sort_unstable();
+        let named = [
+            "block2",
+            "objc-sys",
+            "objc2",
+            "objc2-app-kit",
+            "objc2-encode",
+            "objc2-foundation",
+            "seahash",
+        ];
+        assert_eq!(users, named);
         assert_eq!(notices.matches("<year>").count(), 1);
     }
 

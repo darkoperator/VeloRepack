@@ -9,6 +9,9 @@ use crate::{Result, sha256};
 const PLIST: &str = include_str!("../../crates/velorepack/resources/Info.plist");
 const MANIFEST: &str = include_str!("../../crates/velorepack/Cargo.toml");
 
+/// Always named to cargo, which puts the program elsewhere if the user's settings name one.
+const TARGET: &str = "aarch64-apple-darwin";
+
 /// The sizes that macOS asks for. Each is there twice, for normal and for sharp displays.
 const ICON_SIZES: [u32; 5] = [16, 32, 128, 256, 512];
 
@@ -24,8 +27,17 @@ pub fn run() -> Result<()> {
         Command::new(env!("CARGO"))
             .current_dir(&root)
             .args(["build", "--release", "--locked", "-p", "velorepack"])
-            .args(["--target-dir", "target"]),
+            .args(["--target", TARGET, "--target-dir", "target"]),
     )?;
+
+    let built = root.join("target").join(TARGET).join("release/velorepack");
+    let info = Command::new("/usr/bin/xcrun")
+        .args(["vtool", "-show-build"])
+        .arg(&built)
+        .output()?;
+    if !needs_macos_12(&String::from_utf8_lossy(&info.stdout)) {
+        return Err(format!("{} is not made for macOS 12.0", built.display()).into());
+    }
 
     let release = root.join("target/release");
     let app = release.join("VeloRepack.app");
@@ -36,7 +48,7 @@ pub fn run() -> Result<()> {
     let program = contents.join("MacOS/velorepack");
     fs::create_dir_all(contents.join("MacOS"))?;
     fs::create_dir_all(contents.join("Resources"))?;
-    fs::copy(release.join("velorepack"), &program)?;
+    fs::copy(&built, &program)?;
     fs::write(contents.join("Info.plist"), plist()?)?;
     icon(
         &root.join("crates/velorepack/resources/icon.png"),
@@ -61,6 +73,13 @@ pub fn run() -> Result<()> {
     println!("{}", app.display());
     println!("SHA-256 of the program: {}", sha256(&fs::read(&program)?));
     Ok(())
+}
+
+/// Whether `vtool -show-build` names the oldest system that Info.plist does.
+fn needs_macos_12(build: &str) -> bool {
+    build
+        .lines()
+        .any(|line| line.split_whitespace().eq(["minos", "12.0"]))
 }
 
 fn plist() -> Result<String> {
@@ -112,6 +131,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_oldest_system_is_read() {
+        let build = |version| format!("Load command 10\n  platform MACOS\n    minos {version}\n");
+        assert!(needs_macos_12(&build("12.0")));
+        assert!(!needs_macos_12(&build("14.0")));
+        assert!(!needs_macos_12(""));
+    }
+
+    #[test]
     fn the_plist_is_filled_in() {
         let plist = plist().unwrap();
         let value = |key: &str| {
@@ -128,6 +155,6 @@ mod tests {
 
         // The program has to be built for the same system.
         let config = include_str!("../../.cargo/config.toml");
-        assert!(config.contains("MACOSX_DEPLOYMENT_TARGET = \"12.0\""));
+        assert!(config.contains("MACOSX_DEPLOYMENT_TARGET = { value = \"12.0\", force = true }"));
     }
 }

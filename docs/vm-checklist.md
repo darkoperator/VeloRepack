@@ -347,20 +347,23 @@ Velociraptor server, use that server's own config file instead.
 
 ## Run 9: saved on a Mac (collector M)
 
-On the Mac, open `<original.exe>` in VeloRepack, add the extra paths of collector B, and save as `M.exe`. Copy both
-collectors to the Windows computer and compare their settings with the official exe. This runs neither of them:
+On the Mac, open `<original.exe>` in VeloRepack, add the extra paths of collector B, and save as `M.exe`. Copy it to
+the Windows computer that has `B.exe` and compare their settings with the official exe. This runs neither of them, and
+shows no setting, as they can hold passwords:
 
 ```powershell
-foreach ($name in 'B', 'M') {
-    & <base.exe> config show --embedded_config "$PWD\$name.exe" > "$name.yaml"
+$settings = foreach ($name in 'B', 'M') {
+    $shown = & <base.exe> config show --embedded_config "$PWD\$name.exe" 2>$null
+    if ($LASTEXITCODE -or -not $shown) { throw "$name.exe can't be read" }
+    $shown -join "`n"
 }
-Compare-Object (Get-Content B.yaml) (Get-Content M.yaml)
+if ($settings[0] -ceq $settings[1]) { 'The same settings' } else { 'DIFFERENT settings' }
 ```
 
 | Check | Result |
 |---|---|
 | The SHA-256 of `M.exe` on Windows is the one that the app showed on the Mac | |
-| `Compare-Object` prints nothing | |
+| The commands above print "The same settings" | |
 | All checks of run 2 pass with `M.exe` | |
 
 ## Outcome

@@ -7,4 +7,4 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 # The oldest macOS that the app runs on. Info.plist names it too.
 [env]
-MACOSX_DEPLOYMENT_TARGET = "12.0"
+MACOSX_DEPLOYMENT_TARGET = { value = "12.0", force = true }

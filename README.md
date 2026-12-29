@@ -251,7 +251,8 @@ cargo about generate --locked -m crates/velorepack/Cargo.toml -c about.toml abou
 
 It stops at a licence that `about.toml` doesn't accept. Check that a new one is compatible with the AGPL before you add
 it. A test fails if `cargo about` found no text for a crate and put in one with `<year>` in place of
-the copyright line: add the crate to `about.toml`, like the others there. What isn't a
+the copyright line: add the crate to `about.toml`, like the others there, or name its authors in
+`about.hbs` and the crate in the test. What isn't a
 crate (Velociraptor, KapeFiles, Yara rules, the icons, the Rust and Microsoft runtimes) is in `about.hbs`.
 
 ### Moving to a newer Velociraptor
