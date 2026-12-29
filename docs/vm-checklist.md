@@ -431,3 +431,18 @@ The upload collectors took two extra paths, one of them a 30 MB file, and two or
 
 Apart from the SAS URL, no password or credential was found in `run.log` or in the uploaded logs. An SMB share on another
 computer and the real cloud services have not been tried.
+
+## Results of run 9, 2026-12-29
+
+Made at commit `3446515`. `M.exe` was made on a Mac (macOS 26, Apple silicon) with the `convert` example, **not saved in
+the app**, so the SHA-256 that the app shows was not compared. The VM was the same Windows 10 one, without a network and
+with Defender real-time protection off.
+
+| Check | Result |
+|---|---|
+| Same as on Windows | Pass. `convert` on Windows made a byte-identical file from the same changes. The same goes for a pair with the settings of F. |
+| All checks of run 2 | Pass with 4 GB of fixed memory, 190 s. All 18 artifacts, every extra path from `C:` and `D:` with the right content, `unlisted.txt` absent, KAPE files and `$MFT` from both drives, 4.4 GB memory image. |
+| The same with dynamic memory | 204 s. The same, but the memory image was empty, as in the early runs. |
+
+Windows' own zip reader (.NET `ZipFile`) stops at 4 GB in the memory image, without an error. `velociraptor unzip` gets
+all of it.

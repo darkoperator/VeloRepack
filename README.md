@@ -5,8 +5,8 @@ saves a new collector onto the official Velociraptor v0.77.6 exe (64-bit Windows
 it is never run and never changed.
 
 The app runs on 64-bit Windows and on Macs with Apple silicon (macOS 12 or newer). On both it handles collectors for
-Windows only. The macOS app was tested on a Mac with macOS 26 on 2026-12-29. **A collector saved on a Mac has not been
-run on Windows yet**: so far only its settings and its program part have been checked.
+Windows only. The macOS app was tested on a Mac with macOS 26 on 2026-12-29. A collector made on that Mac was
+byte for byte the same as one made on Windows with the same changes, and ran to the end on a Windows 10 VM.
 
 **A collector starts collecting as soon as it is run.** Never run one, old or new, on a computer where you don't want
 a collection. Read the [warnings](#warnings) before you use a saved collector in a case.
