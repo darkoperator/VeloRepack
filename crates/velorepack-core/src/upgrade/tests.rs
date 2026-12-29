@@ -299,6 +299,7 @@ fn a_kept_triage_definition_that_skips_open_files_is_noted() {
                 true,
             ),
             ("Uploads", "SELECT 'WHERE Size > 0' FROM A", false),
+            ("Uploads", "SELECT `it's` FROM A WHERE Size > 0", true),
             ("Uploads", "SELECT * FROM A WHERE MaxFileSize > 0", false),
             ("Other", filter, false),
         ] {

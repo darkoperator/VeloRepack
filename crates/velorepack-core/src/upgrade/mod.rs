@@ -424,6 +424,11 @@ fn without_comments_and_texts(vql: &str) -> String {
                 is_end
             });
             end.map_or(rest.len(), |at| at + 2)
+        } else if next == '`' {
+            // A name, in which quotes mean nothing.
+            let len = 1 + after(&rest[1..], "`");
+            code.push_str(&rest[..len]);
+            len
         } else {
             code.push(next);
             next.len_utf8()

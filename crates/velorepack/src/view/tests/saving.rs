@@ -17,7 +17,7 @@ use velorepack_core::upgrade::{Note, Severity};
 use super::*;
 use crate::backend::{Backend, Job, Official, OnProgress, Order};
 use crate::state::base::Status;
-use crate::state::saving::Dialog;
+use crate::state::saving::{CREDENTIAL_WARNING, Dialog, PASSWORD_WARNING, QUERY_WARNING};
 
 const SECRET: &str = "hunter2-secret";
 const ROOM: usize = 79_560;
@@ -374,6 +374,48 @@ fn dialog_repeats_the_warnings_of_the_sections(cx: &mut TestAppContext) {
         assert!(ui.shows(&warning), "{warning}");
     }
     assert!(!ui.disabled("save-confirm"), "a warning prevents nothing");
+}
+
+#[gpui_kit::test]
+fn dialog_repeats_the_warnings_about_secrets_and_the_main_query(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    let has = |ui: &mut Ui, text: &str| {
+        let warnings = ui.app.read_with(ui.cx, |app, _| app.warnings());
+        warnings.iter().any(|warning| warning.contains(text))
+    };
+    for text in [PASSWORD_WARNING, CREDENTIAL_WARNING, QUERY_WARNING] {
+        assert!(!has(&mut ui, text), "{text}");
+    }
+    ui.state(|app| {
+        let doc = app.doc.as_mut().unwrap();
+        doc.now.protection = Protection::Password("SECRET1".into());
+        app.set_destination(Some(Destination::S3));
+        app.doc.as_mut().unwrap().before.upload = None;
+        app.form = None;
+    });
+    for text in [PASSWORD_WARNING, CREDENTIAL_WARNING, QUERY_WARNING] {
+        assert!(has(&mut ui, text), "{text}");
+    }
+    assert!(!has(&mut ui, "SECRET1"));
+}
+
+/// The old file changes when the new one already has its name.
+#[gpui_kit::test]
+fn a_changed_file_that_was_put_back_is_asked_about_again(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    let old = write(&folder.0, "old.exe", b"old");
+    asked_about(&mut ui, &old);
+    let path = old.clone();
+    world.set(|parts| {
+        let cause = Box::new(Error::OutputChanged { path: path.clone() });
+        parts.error = Some(Error::Restored { path, cause });
+    });
+    ui.click("replace-confirm");
+    ui.settle();
+    assert!(ui.there("replace-changed") && !ui.there("save-error"));
+    assert_eq!(ui.words("replace-path"), old.display().to_string());
 }
 
 #[gpui_kit::test]

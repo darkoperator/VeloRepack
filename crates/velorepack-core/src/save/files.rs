@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use tempfile::TempPath;
-use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, MoveFileExW};
 
 use super::{Existing, IfExists};
 use crate::Error;
@@ -75,11 +75,13 @@ pub(super) fn publish(
                 Ok(()) => changed(),
                 Err(_) => not_restored(previous, dest, changed()),
             },
-            _ => discard(&previous, changed()),
+            _ => drop_second_name(previous, dest, changed()),
         });
     }
     let moved = match aside {
-        // Replaces `dest` in one step, so that there is a complete file at every moment.
+        // Replaces `dest` in one step, so that there is a complete file at every moment. A file
+        // that another program puts there between the look above and this is lost; the two are
+        // next to each other to keep that moment as short as it can be.
         Aside::Linked => patiently(|| fs::rename(temp, dest)),
         Aside::Moved | Aside::Nothing => patiently(|| rename_new(temp, dest)),
     };
@@ -88,7 +90,7 @@ pub(super) fn publish(
         return Err(match aside {
             Aside::Nothing => cause,
             // `dest` was not touched.
-            Aside::Linked => discard(&previous, cause),
+            Aside::Linked => drop_second_name(previous, dest, cause),
             Aside::Moved => match patiently(|| rename_new(&previous, dest)) {
                 Ok(()) => cause,
                 Err(_) => not_restored(previous, dest, cause),
@@ -110,6 +112,17 @@ pub(super) fn publish(
         }),
         (Ok(()), Aside::Nothing) => Ok(None),
         (Ok(()), _) => {
+            // While this is open nobody can write to the file. If somebody still can, it stays.
+            let locked = patiently(|| {
+                File::options()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+                    .open(&previous)
+            });
+            let is_final = locked.is_ok() && is_agreed();
+            if !is_final && fs::symlink_metadata(&previous).is_ok() {
+                return Ok(Some(previous));
+            }
             let gone = match patiently(|| fs::remove_file(&previous)) {
                 Ok(()) => true,
                 Err(e) => e.kind() == ErrorKind::NotFound,
@@ -142,6 +155,18 @@ fn set_aside(
         Ok(()) => Ok(Aside::Moved),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Aside::Nothing),
         Err(e) => Err(e),
+    }
+}
+
+/// Removes the second name of the file at `dest`, which was not touched.
+fn drop_second_name(previous: PathBuf, dest: &Path, cause: Error) -> Error {
+    match patiently(|| fs::remove_file(&previous)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Error::SecondName {
+            path: dest.into(),
+            previous,
+            cause: Box::new(cause),
+        },
+        _ => cause,
     }
 }
 

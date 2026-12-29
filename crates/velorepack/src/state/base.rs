@@ -176,7 +176,8 @@ impl AppState {
     }
 
     /// Gives up the download. If the connection is stalled, the thread behind it only notices after
-    /// up to 30 seconds. Nobody waits for that: it then deletes its own file and stores nothing.
+    /// up to 30 seconds. Nobody waits for that: it then deletes its own file. If the exe has just
+    /// got its place, it stays there: it passed every check, and the next check finds it.
     pub fn cancel_download(&mut self, cx: &mut Context<Self>) {
         let Some(Work::Downloading(download)) = &self.base.work else {
             return;

@@ -80,7 +80,6 @@ pub(super) fn fetch(
         out.write_all(&chunk[..n])?;
         progress(done, total);
     }
-    stop_if_cancelled()?;
     if hex(&hasher.finalize()) != sha256 {
         return Err(Error::Download(
             "the file received is not the official release",
@@ -286,22 +285,6 @@ pub(super) mod tests {
         );
         assert!(matches!(result, Err(Error::Cancelled)));
         assert!(last.into_inner() < 1_000_000);
-    }
-
-    #[test]
-    fn a_cancel_after_the_last_byte_still_counts() {
-        let (address, _server) = serve(ok(b"file"));
-        let cancel = AtomicBool::new(false);
-        let result = fetch(
-            &local_agent(),
-            &format!("http://{address}/"),
-            &sha256(b"file"),
-            100,
-            &mut tempfile::tempfile().unwrap(),
-            &|done, _| cancel.store(done == 4, Ordering::Relaxed),
-            &cancel,
-        );
-        assert!(matches!(result, Err(Error::Cancelled)));
     }
 
     /// Fails if anything connected to the listener.

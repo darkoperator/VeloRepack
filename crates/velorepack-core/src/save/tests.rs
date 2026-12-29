@@ -909,6 +909,24 @@ fn a_previous_file_that_cannot_be_deleted_is_reported() {
     assert_eq!(fs::read(&dest).unwrap(), b"new");
 }
 
+/// It could be written to at any moment, also right before it is deleted.
+#[test]
+fn a_previous_file_that_is_open_for_writing_is_kept() {
+    for link in LINKS {
+        let (_dir, temp, dest) = ready_to_publish();
+        let mut writer = File::options()
+            .append(true)
+            .share_mode(7)
+            .open(&dest)
+            .unwrap();
+        let kept = publish(&temp, &dest, agreed(&dest, true), link, || Ok(()));
+        let kept = kept.unwrap_or_else(|e| panic!("{e}")).unwrap();
+        io::Write::write_all(&mut writer, b" and more").unwrap();
+        assert_eq!(fs::read(kept).unwrap(), b"old and more");
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+    }
+}
+
 #[test]
 fn a_write_protected_dest_is_left_alone() {
     let case = Case::new();

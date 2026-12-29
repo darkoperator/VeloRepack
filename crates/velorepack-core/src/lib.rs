@@ -129,6 +129,16 @@ pub enum Error {
     )]
     Leftover { path: PathBuf, cause: Box<Error> },
     #[error(
+        "{cause} {} is a second name that VeloRepack gave to the file at {} and could not remove. \
+         Check that the file at {} is there before you delete the other one.",
+        .previous.display(), .path.display(), .path.display()
+    )]
+    SecondName {
+        path: PathBuf,
+        previous: PathBuf,
+        cause: Box<Error>,
+    },
+    #[error(
         "{cause} The file that was at {} before could not be put back. It is now {}.",
         .path.display(), .previous.display()
     )]

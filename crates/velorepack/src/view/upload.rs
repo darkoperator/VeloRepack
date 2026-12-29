@@ -19,15 +19,13 @@ use super::quick::{field, on_change, problems, read_small_file};
 use super::section::{Header, check, muted};
 use super::{Tone, choose_file, message, row};
 use crate::state::detail::Section;
+use crate::state::saving::{CREDENTIAL_WARNING, QUERY_WARNING, holds_upload_credentials};
 use crate::state::{AppState, Doc};
 
 type Choices = Vec<&'static str>;
 
 /// What a main query of the collector's own is called.
 const CUSTOM: &str = "Custom";
-const WARNING: &str = "Anyone holding this collector can recover these credentials. Use an account \
-                       that can only upload, ideally one that expires.";
-
 const HANGS: &str = "If an upload to the share fails, the collector never ends by itself. The zip on \
                      the target is complete by then, so you can stop the collector.";
 
@@ -196,9 +194,8 @@ fn id(field: &str) -> SharedString {
 impl AppState {
     pub(super) fn upload_section(&self, doc: &Doc, cx: &mut Context<Self>) -> AnyElement {
         let mut found = Vec::new();
-        let fields = destination(&doc.now).map_or(&[][..], upload_fields);
-        if fields.iter().any(|field| field.secret) {
-            let line = message("upload-warning", Tone::Warning, WARNING, cx);
+        if holds_upload_credentials(&doc.now) {
+            let line = message("upload-warning", Tone::Warning, CREDENTIAL_WARNING, cx);
             found.push(line.into_any_element());
         }
         // Beside the fields while the section is open.
@@ -235,11 +232,7 @@ impl AppState {
                      with any custom steps in it.",
                 )
             } else {
-                (
-                    Tone::Warning,
-                    "This replaces the collector's own main query, with any custom steps in it. \
-                     Choose Custom to keep it.",
-                )
+                (Tone::Warning, QUERY_WARNING)
             };
             message(id("custom"), tone, text, cx).into_any_element()
         });

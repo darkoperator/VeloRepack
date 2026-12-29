@@ -10,7 +10,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, ErrorKind, Read, Seek, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,9 @@ struct Temp {
     path: TempPath,
 }
 
+/// For an import, which can't be cancelled.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
 impl BaseStore {
     /// `%LOCALAPPDATA%\VeloRepack\base`
     pub fn default_location() -> Result<Self, Error> {
@@ -101,21 +104,21 @@ impl BaseStore {
         (&mut file).take(2).read_to_end(&mut magic)?;
         file.rewind()?;
         match magic[..] {
-            [b'M', b'Z'] => self.install(file, &PIN),
-            [0x1f, 0x8b] => self.install_gz(&file, &PIN),
+            [b'M', b'Z'] => self.install(file, &PIN, &NEVER),
+            [0x1f, 0x8b] => self.install_gz(&file, &PIN, &NEVER),
             _ => Err(Error::NotOfficialBase),
         }
     }
 
     /// Downloads the official release. `progress` gets the bytes received so far and the
-    /// total if known. `cancel` is looked at between chunks.
+    /// total if known. `cancel` is looked at between chunks and before the exe gets its place.
     pub fn download(
         &self,
         progress: &dyn Fn(u64, Option<u64>),
         cancel: &AtomicBool,
     ) -> Result<BaseExe, Error> {
         let gz = self.download_gz(&download::agent(), PIN.url, &PIN, progress, cancel)?;
-        self.install_gz(&gz.file, &PIN)
+        self.install_gz(&gz.file, &PIN, cancel)
     }
 
     /// Downloads a `.gz` with the pinned hash into a temp file. `url` stands in for the
@@ -142,17 +145,17 @@ impl BaseStore {
         Ok(gz)
     }
 
-    fn install_gz(&self, mut gz: &File, pin: &Pin) -> Result<BaseExe, Error> {
+    fn install_gz(&self, mut gz: &File, pin: &Pin, cancel: &AtomicBool) -> Result<BaseExe, Error> {
         gz.rewind()?;
         if copy_hashed(gz.take(pin.exe_len + 1), &mut io::sink())? != pin.gz_sha256 {
             return Err(Error::NotOfficialBase);
         }
         gz.rewind()?;
-        self.install(GzDecoder::new(BufReader::new(gz)), pin)
+        self.install(GzDecoder::new(BufReader::new(gz)), pin, cancel)
     }
 
     /// Copies `exe` into the store and moves it into place once it has passed every check.
-    fn install(&self, exe: impl Read, pin: &Pin) -> Result<BaseExe, Error> {
+    fn install(&self, exe: impl Read, pin: &Pin, cancel: &AtomicBool) -> Result<BaseExe, Error> {
         let mut temp = self.temp()?;
         if copy_hashed(exe.take(pin.exe_len + 1), &mut temp.file)? != pin.exe_sha256 {
             return Err(Error::NotOfficialBase);
@@ -160,6 +163,9 @@ impl BaseStore {
         let signer = authenticode::signer_organisation(&temp.file, &temp.path);
         if signer.as_deref() != Some(SIGNER) {
             return Err(Error::BaseSignature);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
         }
         let Temp { file, path } = temp;
         drop(file);

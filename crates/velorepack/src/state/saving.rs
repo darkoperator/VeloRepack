@@ -7,13 +7,19 @@ use gpui_kit::{AppContext as _, Context};
 use velorepack_core::Error;
 use velorepack_core::catalog::Catalog;
 use velorepack_core::save::{Existing, IfExists, Saved, field_name, suggested_name};
-use velorepack_core::settings::{Change, Settings, changes};
+use velorepack_core::settings::{Change, Protection, Settings, changes, upload_fields};
 use velorepack_core::upgrade::Severity;
 
 use super::base::Status;
-use super::{AppState, Screen};
+use super::{AppState, Doc, Screen};
 use crate::backend::Order;
 use crate::clock;
+
+pub const PASSWORD_WARNING: &str = "Anyone holding this collector can recover this password.";
+pub const CREDENTIAL_WARNING: &str = "Anyone holding this collector can recover these credentials. Use an account \
+                                      that can only upload, ideally one that expires.";
+pub const QUERY_WARNING: &str = "This replaces the collector's own main query, with any custom steps in it. Choose \
+                                 Custom to keep it.";
 
 /// What is shown over the window.
 pub enum Dialog {
@@ -70,6 +76,20 @@ impl Obstacle {
     }
 }
 
+pub fn holds_upload_credentials(settings: &Settings) -> bool {
+    let upload = settings.upload.as_ref();
+    upload.is_some_and(|u| {
+        upload_fields(u.destination)
+            .iter()
+            .any(|field| field.secret)
+    })
+}
+
+/// Whether the collector came with a main query of its own that a save would replace.
+pub fn replaces_own_query(doc: &Doc) -> bool {
+    doc.before.upload.is_none() && doc.now.upload.is_some()
+}
+
 impl AppState {
     /// What the user changed since the collector was opened.
     pub fn changes(&self) -> Vec<Change> {
@@ -85,6 +105,16 @@ impl AppState {
         let Some(doc) = &self.doc else {
             return Vec::new();
         };
+        let mut warnings = Vec::new();
+        if let Protection::Password(_) = doc.now.protection {
+            warnings.push(format!("Zip protection: {PASSWORD_WARNING}"));
+        }
+        if holds_upload_credentials(&doc.now) {
+            warnings.push(format!("Upload destination: {CREDENTIAL_WARNING}"));
+        }
+        if replaces_own_query(doc) {
+            warnings.push(format!("Upload destination: {QUERY_WARNING}"));
+        }
         let settings = doc.now.validate(&doc.before).into_iter();
         let settings = settings.filter(|problem| !problem.blocking).map(|problem| {
             let name = field_name(problem.field);
@@ -95,7 +125,8 @@ impl AppState {
         let params = params
             .filter(|problem| !problem.blocking)
             .map(|p| format!("{} of {}: {}", p.param, p.artifact, p.text));
-        settings.chain(params).collect()
+        warnings.extend(settings.chain(params));
+        warnings
     }
 
     pub fn obstacle(&self) -> Option<Obstacle> {
@@ -294,7 +325,16 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let result = save.await;
             // A file that appeared or changed while the save was running.
-            let in_the_way = match &result {
+            let reason = match &result {
+                // It changed at the last moment and is back.
+                Err(Error::Restored { cause, .. })
+                    if matches!(**cause, Error::OutputChanged { .. }) =>
+                {
+                    Err(&**cause)
+                }
+                other => other.as_ref(),
+            };
+            let in_the_way = match reason {
                 Err(error @ (Error::OutputExists { path } | Error::OutputChanged { path })) => {
                     let changed = matches!(error, Error::OutputChanged { .. });
                     let path = path.clone();

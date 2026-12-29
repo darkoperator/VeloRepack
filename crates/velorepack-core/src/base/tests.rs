@@ -8,8 +8,6 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 use tempfile::TempDir;
 
-static NEVER: AtomicBool = AtomicBool::new(false);
-
 /// A store in a folder that does not exist yet, and a place for other files.
 fn store() -> (TempDir, BaseStore) {
     let dir = tempfile::tempdir().unwrap();
@@ -171,7 +169,7 @@ fn import_reports_missing_and_locked_files() {
 fn the_right_hash_is_not_enough_without_a_signature() {
     let (_dir, store) = store();
     let exe = b"MZ unsigned";
-    let result = store.install(&exe[..], &pin_for(b"", exe));
+    let result = store.install(&exe[..], &pin_for(b"", exe), &NEVER);
     assert!(matches!(result, Err(Error::BaseSignature)));
     assert_empty(&store);
 }
@@ -188,7 +186,7 @@ fn unpacking_stops_one_byte_past_the_pinned_length() {
     }
     let (_dir, store) = store();
     let mut endless = Endless(0);
-    let result = store.install(&mut endless, &pin_for(b"", b"MZ short"));
+    let result = store.install(&mut endless, &pin_for(b"", b"MZ short"), &NEVER);
     assert!(matches!(result, Err(Error::NotOfficialBase)));
     assert_eq!(endless.0, b"MZ short".len() as u64 + 1);
     assert_empty(&store);
@@ -211,7 +209,7 @@ fn downloads_go_through_every_check() {
         .download_gz(&local_agent(), &url, &roomy, &|_, _| (), &NEVER)
         .unwrap();
     assert_eq!(names(&store).len(), 1);
-    let result = store.install_gz(&temp.file, &roomy);
+    let result = store.install_gz(&temp.file, &roomy, &NEVER);
     assert!(matches!(result, Err(Error::BaseSignature)));
     drop(temp);
     assert_empty(&store);
@@ -321,6 +319,16 @@ fn import_real_base() {
     assert!(store.import(&other).is_err());
     assert!(store.ready().unwrap().is_some());
     assert_eq!(names(&store), [EXE_NAME]);
+}
+
+#[test]
+#[ignore = "needs VELOREPACK_BASE_GZ"]
+fn a_cancel_while_the_exe_is_unpacked_stores_nothing() {
+    let (_dir, store) = store();
+    let gz = File::open(real("VELOREPACK_BASE_GZ")).unwrap();
+    let result = store.install_gz(&gz, &PIN, &AtomicBool::new(true));
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert_empty(&store);
 }
 
 #[test]

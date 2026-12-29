@@ -335,9 +335,25 @@ fn has_pattern_marks(path: &str, parts: &[&str]) -> bool {
         part.split_once('[')
             .is_some_and(|(_, rest)| rest.contains(']'))
     };
-    let has_list =
-        |part: &&str| part.contains('{') && !(part.starts_with("*.{") && part.ends_with('}'));
+    let has_list = |part: &&str| part.contains('{') && !is_extension_list(part);
     parts.iter().any(|part| has_set(part) || has_list(part)) || !has_only_lists(path)
+}
+
+/// Whether it is `*.` and one list, with nothing behind that.
+fn is_extension_list(part: &str) -> bool {
+    let Some(list) = part.strip_prefix("*.").filter(|l| l.starts_with('{')) else {
+        return false;
+    };
+    let mut depth = 0_usize;
+    let end = list.find(|c| {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0
+    });
+    end == Some(list.len() - 1)
 }
 
 /// Whether every brace belongs to a pair with a comma in it. Velociraptor drops the braces of any
@@ -512,6 +528,7 @@ mod tests {
             r"D:\{a,b{c,d}}\**",
             r"D:\Logs\{a,b}*.log",
             r"D:\{a,b}\*.{evtx,log}",
+            r"D:\*.{evtx,log} Report{Finance,Legal}\**",
             // These make Velociraptor refuse the whole path.
             r"D:\a{b\**",
             r"D:\a}b\**",

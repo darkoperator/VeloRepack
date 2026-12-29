@@ -95,7 +95,7 @@ impl Context {
     }
 
     /// Go refuses an RSA key whose algorithm lacks the empty parameters or whose numbers are not
-    /// in DER, and a serial number below zero.
+    /// in DER, a serial number below zero, and extensions that it can't read.
     fn suits_go(&self) -> bool {
         let info = self.info();
         let parameters = &info.SubjectPublicKeyInfo.Algorithm.Parameters;
@@ -106,10 +106,25 @@ impl Context {
             0 => &[][..],
             _ => unsafe { std::slice::from_raw_parts(data, len as usize) },
         };
+        let extensions = match info.cExtension {
+            0 => &[][..],
+            // SAFETY: as above.
+            count => unsafe { std::slice::from_raw_parts(info.rgExtension, count as usize) },
+        };
+        // The content of an extension of the standard is DER as well. Others can hold anything, and
+        // Go doesn't look inside.
+        let has_sound_extensions = extensions.iter().all(|extension| {
+            // SAFETY: Windows ends the text with a zero.
+            let kind = unsafe { std::ffi::CStr::from_ptr(extension.pszObjId.cast()) };
+            let is_standard =
+                kind.to_bytes().starts_with(b"2.5.29.") || kind == c"1.3.6.1.5.5.7.1.1";
+            !is_standard || is_der(bytes(extension.Value.pbData, extension.Value.cbData))
+        });
         // Windows turns the number around, so its sign is in the last byte.
         let serial = bytes(info.SerialNumber.pbData, info.SerialNumber.cbData);
         bytes(parameters.pbData, parameters.cbData) == [5, 0]
             && is_der(bytes(key.pbData, key.cbData))
+            && has_sound_extensions
             && serial.last().is_none_or(|byte| *byte < 0x80)
     }
 
@@ -161,13 +176,25 @@ mod tests {
     /// parts around it, which grow with it.
     fn padded(outer: &[usize], part: usize) -> String {
         let mut der = der(RSA_CERTIFICATE);
-        for at in outer {
-            assert_eq!(der[at + 1], 0x82);
-            let len = u16::from_be_bytes([der[at + 2], der[at + 3]]) + 1;
-            der[at + 2..at + 4].copy_from_slice(&len.to_be_bytes());
+        for &at in outer {
+            match der[at + 1] {
+                0x82 => {
+                    let len = u16::from_be_bytes([der[at + 2], der[at + 3]]) + 1;
+                    der[at + 2..at + 4].copy_from_slice(&len.to_be_bytes());
+                }
+                len => {
+                    assert!(len < 0x7f);
+                    der[at + 1] += 1;
+                }
+            }
         }
-        assert_eq!(der[part + 1], 0x82);
-        der.splice(part + 1..part + 2, [0x83, 0]);
+        match der[part + 1] {
+            0x82 => der.splice(part + 1..part + 2, [0x83, 0]),
+            len => {
+                assert!(len < 0x80);
+                der.splice(part + 1..part + 2, [0x81, len])
+            }
+        };
         pem("CERTIFICATE", &der)
     }
 
@@ -185,6 +212,11 @@ mod tests {
         // the sequence of its numbers.
         let algorithm = good.windows(9).rposition(|w| w == RSA_KEY).unwrap();
         let parts = [0, 4, algorithm - 8, algorithm + 11, algorithm + 16];
+        // All extensions, their sequence, the one that says what the certificate is for, and in
+        // that the value with its own sequence.
+        let find = |bytes: &[u8]| good.windows(bytes.len()).position(|w| w == bytes).unwrap();
+        let (all, basic) = (find(&[0xa3, 0x53, 0x30, 0x51]), find(&[0x55, 0x1d, 0x13]));
+        let extension = [0, 4, all, all + 2, basic - 4, basic + 6];
         let mut negative = good.clone();
         negative[serial] |= 0x80;
         vec![
@@ -232,6 +264,11 @@ mod tests {
             ("needless byte in a length", padded(&[], 0), false),
             ("the same further in", padded(&parts[..2], parts[2]), false),
             ("the same in the key", padded(&parts[..4], parts[4]), false),
+            (
+                "the same in an extension",
+                padded(&extension, basic + 8),
+                false,
+            ),
             ("no base64", RSA_CERTIFICATE.replace("MII", "M*I"), false),
             (
                 "negative serial number",

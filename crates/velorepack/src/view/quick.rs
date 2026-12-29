@@ -23,6 +23,7 @@ use super::section::list_height;
 use super::upload::UploadFields;
 use super::{Row, Tone, choose_file, message, row, text};
 use crate::state::detail::Detail;
+use crate::state::saving::PASSWORD_WARNING;
 use crate::state::{AppState, Doc, ProtectionKind, drive_name, file_name, same_drive};
 
 type Choices = Vec<&'static str>;
@@ -307,7 +308,7 @@ impl AppState {
                 warning = Some(message(
                     "password-warning",
                     Tone::Warning,
-                    "Anyone holding this collector can recover this password.",
+                    PASSWORD_WARNING,
                     cx,
                 ));
             }
