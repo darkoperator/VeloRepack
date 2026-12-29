@@ -1,10 +1,10 @@
 use std::ffi::{CString, c_int, c_uint, c_void};
-use std::fs::{self, File, Metadata, Permissions, TryLockError};
+use std::fs::{self, File, Metadata, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::fd::AsRawFd;
 use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt as _, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -25,25 +25,42 @@ pub(crate) fn open_locked(path: &Path) -> io::Result<File> {
 
 /// Creates a file that no other user can read, as it may be about to hold passwords. Disks without
 /// rights for single files, such as those with exFAT, can't keep others out.
+///
+/// The file takes shape in a folder of its own. In `path`'s folder it could be born with rights for
+/// others, and whoever opened it before those are removed could go on reading.
 pub(crate) fn create_locked(path: &Path) -> io::Result<File> {
+    let mut folder = path.as_os_str().to_owned();
+    folder.push(".new");
+    let folder = PathBuf::from(folder);
+    fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    let inside = folder.join("file");
+    let file = create_inside(&folder, &inside).and_then(|file| {
+        rename_new(&inside, path)?;
+        Ok(file)
+    });
+    if file.is_err() {
+        // It is empty, and nobody asked for it.
+        let _ = fs::remove_file(&inside);
+    }
+    let _ = fs::remove_dir(&folder);
+    file
+}
+
+fn create_inside(folder: &Path, path: &Path) -> io::Result<File> {
+    drop_inherited_rights(&File::open(folder)?)?;
     let file = File::options()
         .read(true)
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    if let Err(error) = drop_inherited_rights(&file) {
-        // It is empty, and nobody asked for it.
-        let _ = fs::remove_file(path);
-        return Err(error);
-    }
     // Only for `remove_unused`. Not every disk can do it.
     let _ = file.try_lock();
     Ok(file)
 }
 
-/// Removes the access control list that a new file can get from its folder, and that can let others
-/// read it whatever its mode says.
+/// Removes the access control list that something new can get from its folder, and that can let
+/// others in whatever its mode says.
 fn drop_inherited_rights(file: &File) -> io::Result<()> {
     const ACL_TYPE_EXTENDED: c_uint = 0x100;
     // SAFETY: these are the declarations of `sys/acl.h`, where `acl_t` is a pointer.
@@ -72,14 +89,11 @@ fn drop_inherited_rights(file: &File) -> io::Result<()> {
     }
 }
 
-/// Deletes a file from `create_locked`, unless the program that made it still has it open.
+/// Deletes a file from `create_locked`, unless the program that made it still has it open. On a disk
+/// that can't lock nobody knows, so there the file stays.
 pub(crate) fn remove_unused(path: &Path) -> io::Result<()> {
     let file = File::open(path)?;
-    match file.try_lock() {
-        Err(TryLockError::WouldBlock) => return Err(ErrorKind::ResourceBusy.into()),
-        // The disk can't lock, or nobody has.
-        Err(TryLockError::Error(_)) | Ok(()) => {}
-    }
+    file.try_lock()?;
     fs::remove_file(path)
 }
 
@@ -172,6 +186,12 @@ mod tests {
         let file = create_locked(&dir.path().join("a")).unwrap();
         let mode = file.metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+        // Nothing is left of the folder that it was made in.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        let error = create_locked(&dir.path().join("a")).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

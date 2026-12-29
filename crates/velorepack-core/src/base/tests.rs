@@ -271,9 +271,19 @@ fn downloads_go_through_every_check() {
     let result = store.install_gz(&temp.file, pin, &NEVER);
     if cfg!(windows) {
         assert!(matches!(result, Err(Error::BaseSignature)));
+        drop(temp);
+        assert_empty(&store);
+    } else {
+        result.unwrap();
+        drop(temp);
+        assert_eq!(names(&store), [pin.file_name]);
+        let store = BaseStore {
+            dir: store.dir.clone(),
+            pins: std::slice::from_ref(pin),
+        };
+        let base = store.ready().unwrap().unwrap();
+        assert_eq!(fs::read(&base.exe.path).unwrap(), exe);
     }
-    drop(temp);
-    assert_eq!(names(&store).len(), usize::from(!cfg!(windows)));
 }
 
 #[test]
