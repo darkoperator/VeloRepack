@@ -176,8 +176,10 @@ fn set_aside(
 fn drop_second_name(previous: PathBuf, dest: &Path, cause: Error) -> Error {
     // Each attempt looks again.
     let removed = patiently(|| {
+        // Says so if it is gone. Any other failure is no reason to delete it.
+        fs::symlink_metadata(&previous)?;
         let file = Existing::at(&previous);
-        if file.is_some() && file != Existing::at(dest) {
+        if file.is_none() || file != Existing::at(dest) {
             return Err(ErrorKind::Other.into());
         }
         fs::remove_file(&previous)
