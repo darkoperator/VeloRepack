@@ -121,12 +121,20 @@ One window, with collapsible sections. Files can also be dropped on the window.
 | Temp folder | `--tempdir <path>` in `autoexec.argv`. Absolute Windows path; `%VAR%` references are allowed. See "Temp folder behaviour". |
 | Protect zip: None | `encryption_scheme` = `None`, both `encryption_args` empty |
 | Protect zip: Password | `encryption_scheme` = `Password`, `encryption_args.password` set. Permanent warning: anyone holding the collector can recover this password. |
-| Protect zip: Certificate | `encryption_scheme` = `X509`, `encryption_args.public_key` = a PEM certificate chosen from disk. Recommended in the UI. |
+| Protect zip: Certificate | `encryption_scheme` = `X509`, `encryption_args.public_key` = a PEM certificate chosen from disk. Recommended in the UI. See "Certificates". |
 | Drives | `Windows.Triage.Targets` parameter `Devices`, a JSON list such as `["C:","D:"]` |
 | IIS logs | `IISLogFiles` in `Targets`. If `ServerTriage` or `WebServers` is selected, shown as already included. |
 | Extra paths | A small embedded artifact, `Custom.VeloRepack.ExtraPaths`, that calls the built-in `Windows.Search.FileFinder` with one glob per path and upload on. Added with the first path and removed with the last. |
-| File policy | `CollectionPolicy`: All files, Skip signed executables, or Hashes only |
+| File policy | `CollectionPolicy`: All files, Skip signed executables, or Hashes only. With Hashes only, no KAPE file or IIS log is collected; extra paths still are. |
 | Slow searches | On writes `DropVerySlowRules` = `N`; off writes `Y` |
+
+### Certificates
+
+Added 2026-12-28, checked with the official exe. Velociraptor encrypts the zip with a random password and stores that only
+as `pk_encrypt(...)` for the first certificate in the file. If that fails, it still makes the zip, and nobody has the
+password. So the app blocks unless that certificate can be read and has an RSA key of at least 2048 bits. This also goes
+for the one a collector came with, unlike other malformed values, which then only warn. A byte order mark is removed when a
+file is chosen. An expired certificate works and only warns. Windows' own crypto API reads the certificate.
 
 ### Upload destination
 
@@ -148,8 +156,15 @@ uses that release's query for the choice and writes `target_args`. Field names a
   it, so use an account that can only upload and that expires.
 - SMB `server_address` is `\\server\share`, with an optional port (`\\server:445\share`) and folders below the share.
   Velociraptor doesn't create the folders, and it can't log in with a user name that contains a colon.
+- SMB user name: `DOMAIN\user` always fails, because Windows takes all of it for the account's name, so the app refuses it.
+  A plain name means an account of the server or its domain. `.\user` only works for a share on the target itself.
+- After a failed SMB upload Velociraptor hangs on the next one, the log. The zip is complete by then. The app says so.
 - SFTP `hostkey` must be exactly `<key type> <base64>`: Velociraptor compares the whole text. The app refuses a line from
-  `known_hosts` or a `.pub` file and says what to remove. Without a host key, the server isn't checked.
+  `known_hosts` or a `.pub` file and says what to remove. Without a host key, the server isn't checked. A server with
+  several keys shows only one, in the order of `golang.org/x/crypto` v0.59.0: ECDSA (256, 384, 521), RSA, Ed25519, never
+  DSA. So another key than ECDSA gets a warning.
+- When an Azure upload fails, Velociraptor writes the whole SAS URL to the console and to the log.
+- A file name without a host or time variable gets a warning, as one upload can then replace another.
 - The zip is written to the target first, so it needs the space even when uploading. A failed upload leaves the
   zip there, unless "Delete the output when done" is on: that deletes it even if the upload failed. With
   a local zip it deletes the only copy of the results. The app warns in both cases, and doesn't prevent saving.
@@ -158,6 +173,11 @@ uses that release's query for the choice and writes `target_args`. Field names a
 
 Extra paths apply exactly as typed and ignore the Drives setting. For an entry ending in `\`, the app adds
 `**` and shows the result. Custom IIS log folders are extra paths.
+
+Extra paths must start with a drive letter: the search begins at the list of drives, so it finds nothing under
+`\\server\share`, `\\?\` or `\\.\`, and the app refuses these. It warns if a path has `[...]`, or braces that are no list
+with a comma such as `*.{evtx,log}`, because Velociraptor reads them as patterns even in a real name, and if a name ends
+with a space or a dot.
 
 Extra paths use their own artifact (my call) so that a collector already using `Windows.Search.FileFinder` keeps
 its search, filters and upload setting untouched. That search stays editable under Artifacts.

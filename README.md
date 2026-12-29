@@ -75,6 +75,20 @@ At the end it shows the path and the SHA-256.
 password and the upload credentials. Use a certificate instead of a password: the collector then holds only the public
 part. For uploads, use an account that can only upload, ideally one that expires.
 
+**A certificate needs an RSA key of at least 2048 bits.** Velociraptor makes up a password for each zip and stores it
+encrypted for the certificate. With any other kind of key, or a certificate it can't read, that fails and nobody can
+ever open the zip, so the app refuses such a certificate, also one that an opened collector brought along. An expired
+one works. Keep the private key: without it the results are lost. The
+[VM checklist](docs/vm-checklist.md#run-8-certificate-collector-c) has the command that opens such a zip.
+
+**Extra paths**
+
+- They can't reach a network path (`\\server\share`), nor one that starts with `\\?\` or `\\.\`: Velociraptor finds
+  nothing there, without an error. The app refuses them. Output folder and SMB upload are not affected.
+- `[ ]` and `{ }` are pattern characters, even if they are part of a real name. For a folder `[Finance]`, enter
+  `D:\?Finance?\**`. The app warns.
+- "Hashes only" applies to the KAPE targets and the IIS logs. Extra paths are collected in any case.
+
 **Test each new collector** on a computer where a collection is wanted, before you rely on it.
 
 **The signature breaks.** Repacking breaks Rapid7's signature on the exe. Antivirus or application control may warn
@@ -100,7 +114,13 @@ its own definition, that one is kept, with a note if it has the line.
 - **"Delete the output when done" deletes the zip and the log even if the upload failed.** With "Local zip" it deletes
   the only copy of the results. The app warns in both cases but lets you save.
 - A folder on an SMB share must already exist.
-- Without a host key, an SFTP upload doesn't check that it reaches the right server.
+- **SMB: after a failed upload the collector hangs** and has to be stopped by hand. The zip on the target is complete by
+  then. The official exe does the same.
+- SMB: enter the user name alone, without `DOMAIN\`. It means an account of the server or of the server's domain.
+- Without a host key, an SFTP upload doesn't check that it reaches the right server. With one, it has to be the key that
+  the server shows Velociraptor: ECDSA if the server has one, then RSA, then Ed25519.
+- **Azure: when an upload fails, Velociraptor writes the whole SAS URL, with its signature, to the console and to the
+  log file.** Treat both as secret until the URL has expired.
 - The app checks the form of the fields, not whether they work.
 
 Destinations tested with a real upload from a saved collector:

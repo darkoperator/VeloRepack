@@ -100,8 +100,35 @@ $arguments = @{
     user       = 'uploader'
     path       = '/uploads'
     privatekey = Get-Content -Raw <private key file>
-    hostkey    = 'ssh-ed25519 AAAA...'
+    hostkey    = 'ecdsa-sha2-nistp256 AAAA...'   # the ECDSA key if the server has one
 } | ConvertTo-Json -Compress
+```
+
+For the certificate run, make a key and a certificate for this test only (PowerShell 7.3 or newer), then the collector.
+`decrypt.yaml` holds the private key, so keep it out of the VM until the collection has ended, and delete it afterwards:
+
+```powershell
+$rsa = [Security.Cryptography.RSA]::Create(3072)
+$request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+    'CN=VeloRepack VM test', $rsa, 'SHA256', [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+$certificate = $request.CreateSelfSigned([DateTimeOffset]::Now, [DateTimeOffset]::Now.AddYears(1))
+Set-Content zip.pem $certificate.ExportCertificatePem()
+
+# What Velociraptor needs to open the zip. It insists on the other entries but doesn't use them here.
+$key = $rsa.ExportRSAPrivateKeyPem() -split "`r?`n" | ForEach-Object { "    $_" }
+Set-Content decrypt.yaml (@'
+API: {}
+GUI: {gw_certificate: unused, gw_private_key: unused}
+Datastore: {implementation: Test}
+Frontend:
+  hostname: unused
+  certificate: unused
+  private_key: |
+'@, $key)
+
+# C: certificate
+cargo run -p velorepack-core --example convert -- <original.exe> C.exe --base <base.exe> `
+    --certificate zip.pem --extra-path C:\VeloTest\single.txt --untick Windows.Memory.Acquisition
 ```
 
 Make two more in the same way, to see the failures: `U-smb-bad.exe` with a wrong share password, and
@@ -122,6 +149,7 @@ Each run uses one collector:
 | 2 | `B.exe` |
 | 3, 4 and 5 | `F.exe` |
 | 7 | the `U-` collectors |
+| 8 | `C.exe` |
 
 1. Revert to the snapshot.
 2. Copy the run's collector to `C:\Run`.
@@ -278,10 +306,13 @@ Copy this table for each destination:
 | `run.log` says "Collection Complete!" and has no VQL errors | |
 | No credential appears in `run.log`, the uploaded log or the log in the zip | |
 
+With `U-smb-bad.exe` the collector doesn't end by itself: after a failed SMB upload, Velociraptor hangs on the next one.
+Once `run.log` shows the `upload_smb` error, stop it with Ctrl+C.
+
 | Check, wrong password (`U-smb-bad.exe`) | Result |
 |---|---|
 | Nothing arrives at the destination | |
-| `run.log` says "Failed to upload" | |
+| What `run.log` gives as the reason | |
 | The zip is still in `C:\Run` and opens with the password | |
 
 | Check, wrong host key (`U-sftp-badhost.exe`) | Result |
@@ -291,6 +322,27 @@ Copy this table for each destination:
 | The zip is still in `C:\Run` and opens with the password | |
 
 Then enter each destination in the table of the README, with the date and the server software.
+
+## Run 8: certificate (collector C)
+
+Open the zip with the official exe, `<base.exe>`. It needs **full paths** for both files:
+
+```powershell
+& <base.exe> --config decrypt.yaml decrypt C:\full\path\Collection.zip C:\full\path\decrypted.zip
+```
+
+With a key of your own, `private_key` in `decrypt.yaml` must be the unencrypted RSA key that starts with
+`-----BEGIN RSA PRIVATE KEY-----`, indented as above. `openssl rsa -in key.pem -traditional -out rsa.key` turns other
+forms into this one (OpenSSL 1.1 has no `-traditional` and does it anyway). If the certificate is the one of a
+Velociraptor server, use that server's own config file instead.
+
+| Check | Result |
+|---|---|
+| The zip holds only `metadata.json` and `data.zip`, and `data.zip` doesn't open without a password | |
+| `run.log` has no `pk_encrypt` error, and `EncryptedPass` in `metadata.json` is not empty | |
+| The command above ends without an error and writes `decrypted.zip` | |
+| `decrypted.zip` opens without a password and holds `single.txt` with the right content | |
+| All artifacts listed when C was made have results | |
 
 ## Outcome
 
