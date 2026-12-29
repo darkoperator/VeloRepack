@@ -267,6 +267,13 @@ fn original<'a>(now: &Settings, before: &'a Settings) -> Option<&'a BTreeMap<Str
 pub(super) fn check(now: &Settings, before: &Settings, add: &mut impl FnMut(Field, bool, &str)) {
     let Some(upload) = &now.upload else { return };
     let destination = upload.destination;
+    if now.limits.delete_on_exit {
+        let text = match destination {
+            Destination::Zip => "With a local zip this deletes the only copy of the results.",
+            _ => "The collector deletes the zip even if the upload fails.",
+        };
+        add(Field::Limits, false, text);
+    }
     if destination == Destination::Zip {
         return;
     }
@@ -276,13 +283,6 @@ pub(super) fn check(now: &Settings, before: &Settings, add: &mut impl FnMut(Fiel
             false,
             "The zip is uploaded without a password or certificate, so anyone who can read it at \
              the destination can open it.",
-        );
-    }
-    if now.limits.delete_on_exit {
-        add(
-            Field::Limits,
-            false,
-            "The collector deletes the zip even if the upload fails.",
         );
     }
 

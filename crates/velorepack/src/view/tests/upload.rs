@@ -17,6 +17,7 @@ const SECRET: &str = "hunter2-secret";
 const WARNING: &str = "Anyone holding this collector can recover these credentials. Use an account \
                        that can only upload, ideally one that expires.";
 const DELETES: &str = "The collector deletes the zip even if the upload fails.";
+const DELETES_ALL: &str = "With a local zip this deletes the only copy of the results.";
 
 fn id(field: &str) -> SharedString {
     SharedString::from(format!("upload:{field}"))
@@ -205,6 +206,32 @@ fn credential_warning_visible(cx: &mut TestAppContext) {
     assert!(ui.shows(DELETES));
     ui.upload_to(Destination::Zip);
     assert!(!ui.shows(WARNING) && !ui.shows(DELETES));
+}
+
+#[gpui_kit::test]
+fn deleting_a_local_zip_warns(cx: &mut TestAppContext) {
+    let mut ui = Ui::tall(cx, (0, 74, 5));
+    assert!(!ui.shows(DELETES_ALL));
+    ui.click("limits");
+    ui.click("delete_on_exit");
+    assert!(ui.shows(DELETES_ALL) && ui.can_save());
+    ui.click("limits");
+    assert!(ui.shows(DELETES_ALL), "closed");
+    ui.upload_to(Destination::Smb);
+    assert!(!ui.shows(DELETES_ALL) && ui.shows(DELETES));
+    ui.upload_to(Destination::Zip);
+    assert!(ui.shows(DELETES_ALL) && !ui.shows(DELETES));
+    ui.click("limits");
+    ui.click("delete_on_exit");
+    assert!(!ui.shows(DELETES_ALL));
+}
+
+#[gpui_kit::test]
+fn a_collector_that_deletes_its_local_zip_warns(cx: &mut TestAppContext) {
+    let mut config = sample();
+    config.set_param("DeleteOnExit", json!("Y"));
+    let mut ui = Ui::with_config(cx, &config);
+    assert!(ui.shows(DELETES_ALL) && !ui.dirty() && ui.can_save());
 }
 
 #[gpui_kit::test]

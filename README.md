@@ -97,8 +97,8 @@ its own definition, that one is kept, with a note if it has the line.
 - The zip is written to the target first, so it needs the space there.
 - After a failed upload the zip stays on the target. After a successful one it stays too, unless "Delete the output
   when done" is on.
-- **"Delete the output when done" deletes the zip and the log even if the upload failed.** With "Local zip" it leaves
-  you with nothing, unless something else copies the zip before the collector ends.
+- **"Delete the output when done" deletes the zip and the log even if the upload failed.** With "Local zip" it deletes
+  the only copy of the results. The app warns in both cases but lets you save.
 - A folder on an SMB share must already exist.
 - Without a host key, an SFTP upload doesn't check that it reaches the right server.
 - The app checks the form of the fields, not whether they work.

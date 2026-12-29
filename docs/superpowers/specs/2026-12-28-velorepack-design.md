@@ -151,8 +151,8 @@ uses that release's query for the choice and writes `target_args`. Field names a
 - SFTP `hostkey` must be exactly `<key type> <base64>`: Velociraptor compares the whole text. The app refuses a line from
   `known_hosts` or a `.pub` file and says what to remove. Without a host key, the server isn't checked.
 - The zip is written to the target first, so it needs the space even when uploading. A failed upload leaves the
-  zip there, unless "Delete the output when done" is on: that deletes it even if the upload failed. The app
-  warns when both are on.
+  zip there, unless "Delete the output when done" is on: that deletes it even if the upload failed. With
+  a local zip it deletes the only copy of the results. The app warns in both cases, and doesn't prevent saving.
 - The app never contacts a destination. It checks the form of the fields, not whether they work.
 - Destinations that were not tested with a real upload are named as such in the README.
 

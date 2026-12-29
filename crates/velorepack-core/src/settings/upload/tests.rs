@@ -848,7 +848,27 @@ fn delete_when_done_with_upload_warns() {
     };
     assert_eq!(check(Destination::Smb, true), [warning]);
     assert!(check(Destination::Smb, false).is_empty());
-    assert!(check(Destination::Zip, true).is_empty());
+}
+
+#[test]
+fn delete_when_done_with_a_local_zip_warns() {
+    let warnings = [(
+        false,
+        "With a local zip this deletes the only copy of the results.".to_owned(),
+    )];
+    let (before, mut s) = switched(Destination::Zip, &[]);
+    assert!(found(&s, &before, Field::Limits).is_empty());
+    s.limits.delete_on_exit = true;
+    assert_eq!(found(&s, &before, Field::Limits), warnings);
+
+    // Where a query of its own leaves the results is not known.
+    s.upload = None;
+    assert!(found(&s, &before, Field::Limits).is_empty());
+
+    let mut c = upgraded();
+    c.set_param("DeleteOnExit", json!("Y"));
+    let came = read(&c);
+    assert_eq!(found(&came, &came, Field::Limits), warnings);
 }
 
 #[test]
