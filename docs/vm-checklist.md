@@ -358,8 +358,8 @@ Velociraptor server, use that server's own config file instead.
 Windows 10 Enterprise 22H2 VM. Defender real-time protection was already off, so nothing here shows how
 antivirus treats a collector. Differences from the steps above: the VM stayed on an internal network,
 results were cleared between runs instead of reverting, and run 4 used a copy of F whose temp folder
-never existed. Runs 2 to 5 were made with fixed memory (see below). No collector built after the fix for
-files in use has been run yet.
+never existed. Runs 2 to 5 were made with fixed memory (see below). These collectors were built before the fix for
+files in use; the final runs below have it.
 
 | Run | Result |
 |---|---|
@@ -378,3 +378,34 @@ the command length is incorrect`. The likely cause is a limit on the number of m
 **Files in use skipped.** The upstream `Windows.Triage.Targets` ignores files listed with 0 bytes, which is how
 Windows can list a file that is being written. A 30,000-byte log held open was skipped, and collected once that
 filter was removed. VeloRepack now embeds the definition without it. Extra paths were not affected.
+
+## Results of the final runs, 2026-12-28
+
+The same VM, with 4 GB of fixed memory and Defender real-time protection still off, so **antivirus remains untested**.
+Results were cleared between runs instead of reverting. In runs 3, 5 and 7 the collectors were made at commit `dbf01f5`,
+in run 8 at `8b9a262`; the changes between the two only refuse or flag settings.
+
+| Run | Result |
+|---|---|
+| 3 (F) | Pass, 211 s. All 17 artifacts, 4.4 GB memory image written under `E:\VeloTemp`, extra paths, IIS logs, `$MFT` from `C:`, `D:` and `E:`. **A log held open for writing, listed as 0 bytes, was collected in full (30,000 bytes).** 7-Zip tested both the outer and the inner zip without an error. |
+| 5 (exFAT) | Pass, ran to the end in 223 s. `C:` was used for temp files with no warning. No `$MFT` from `E:`, because exFAT has none. |
+| 7 (uploads) | See below. |
+| 8 (certificate) | Pass. `data.zip` doesn't open without the key. After `decrypt` with the official exe, `single.txt` and a 30 MB file were identical to the originals. Made with three artifacts only. |
+
+The upload collectors took two extra paths, one of them a 30 MB file, and two or three quick artifacts.
+
+| Destination | Server | Result |
+|---|---|---|
+| SMB, `.\user` | Windows 10 share on the same VM | Pass: zip and log arrive, same SHA-256 |
+| SMB, plain name of a local account | the same, VM joined to a domain | Refused: Windows looked for the account in the domain. `COMPUTER\user` was refused as well |
+| SMB, wrong password | the same | Nothing arrives, the zip stays, **the collector hangs** |
+| SFTP, ECDSA host key | OpenSSH server on the same VM | Pass: zip and log arrive, same SHA-256 |
+| SFTP, the server's Ed25519 host key | the same | Refused, because the server presented its ECDSA key |
+| SFTP, host key of another server | the same | Nothing arrives, the zip stays, the collector ends |
+| S3 | stand-in on `127.0.0.1`, http | Pass: multipart upload, same SHA-256 |
+| Azure | stand-in on `127.0.0.1`, http | Pass: block upload, same SHA-256. When an earlier version of the stand-in failed, the SAS URL was in the log |
+| WebDAV | stand-in on `127.0.0.1`, http | Pass: zip and log arrive, same SHA-256 |
+| Google Cloud Storage | none | Not tested: Velociraptor only sends to Google |
+
+Apart from the SAS URL, no password or credential was found in `run.log` or in the uploaded logs. An SMB share on another
+computer and the real cloud services have not been tried.

@@ -125,16 +125,17 @@ its own definition, that one is kept, with a note if it has the line.
 
 Destinations tested with a real upload from a saved collector:
 
-<!-- To be filled in after the upload run in docs/vm-checklist.md. -->
-
 | Destination | Real upload |
 |---|---|
-| Amazon S3 or compatible | not tested yet |
-| Google Cloud Storage | not tested yet |
-| Azure | not tested yet |
-| SMB share | not tested yet |
-| SFTP | not tested yet |
-| WebDAV | not tested yet |
+| Amazon S3 or compatible | against a stand-in server only, 2026-12-28 |
+| Google Cloud Storage | not tested |
+| Azure | against a stand-in server only, 2026-12-28 |
+| SMB share | yes, 2026-12-28, Windows 10 share on the same computer, with `.\user` |
+| SFTP | yes, 2026-12-28, OpenSSH server on Windows 10 |
+| WebDAV | against a stand-in server only, 2026-12-28 |
+
+The stand-in shows that the collector sends the files completely. It says nothing about the real service, its
+permissions or https.
 
 **What stays behind**
 
