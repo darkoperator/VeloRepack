@@ -56,6 +56,8 @@ pub struct Base {
     pub work: Option<Work>,
     /// Why the last download or import failed.
     pub error: Option<String>,
+    /// What is still missing after an import that went well.
+    pub note: Option<String>,
     /// The download or import.
     task: Option<Task<()>>,
     /// Passes on how far the download is.
@@ -96,6 +98,7 @@ impl AppState {
     fn base_ready(&mut self) {
         self.base.status = Status::Ready;
         self.base.error = None;
+        self.base.note = None;
         self.leave_base_setup();
     }
 
@@ -144,7 +147,8 @@ impl AppState {
             }
         };
         let job = backend.download(Box::new(progress), download.cancel.clone());
-        self.get_base(Work::Downloading(download), job, cx);
+        let job = async move { job.await.map(|()| Vec::new()) };
+        self.get_base(Work::Downloading(download), Box::pin(job), cx);
         self.base.progress = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(REFRESH).await;
@@ -217,9 +221,10 @@ impl AppState {
         self.base.work.is_none() && matches!(self.base.status, Status::Missing(_))
     }
 
-    fn get_base(&mut self, work: Work, job: Job<()>, cx: &mut Context<Self>) {
+    fn get_base(&mut self, work: Work, job: Job<Vec<&'static str>>, cx: &mut Context<Self>) {
         self.base.work = Some(work);
         self.base.error = None;
+        self.base.note = None;
         // It may have looked at the exe that this replaces.
         self.base.interrupted = self.base.check.take().is_some();
         let job = cx.background_spawn(job);
@@ -227,13 +232,18 @@ impl AppState {
             let result = job.await;
             let _ = this.update(cx, |app, cx| {
                 app.end_work();
-                let failed = result.is_err();
+                let is_ready = matches!(&result, Ok(missing) if missing.is_empty());
                 match result {
-                    Ok(()) => app.base_ready(),
+                    Ok(missing) if missing.is_empty() => app.base_ready(),
+                    Ok(missing) => {
+                        app.base.status = Status::Missing(None);
+                        let missing = missing.join(", ");
+                        app.base.note = Some(format!("Stored. Still missing: {missing}."));
+                    }
                     Err(Error::Cancelled) => {}
                     Err(error) => app.base.error = Some(explain(&error)),
                 }
-                if failed {
+                if !is_ready {
                     app.check_if_interrupted(cx);
                 }
                 cx.notify();

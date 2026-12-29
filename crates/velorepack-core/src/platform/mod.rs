@@ -20,8 +20,8 @@ use windows as system;
 
 pub use system::needs_download;
 pub(crate) use system::{
-    app_data_root, create_locked, is_antivirus, is_in_use, open_locked, open_unwritable, prepare,
-    rename_new, same_file, signed_by,
+    app_data_root, create_locked, is_antivirus, is_in_use, make_runnable, open_locked,
+    open_unwritable, prepare, rename_new, same_file, signed_by,
 };
 
 #[cfg(test)]

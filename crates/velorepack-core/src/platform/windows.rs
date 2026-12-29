@@ -61,6 +61,11 @@ pub(crate) fn is_antivirus(error: &io::Error) -> bool {
     )
 }
 
+/// Lets the file be run as a program. On Windows its name decides that.
+pub(crate) fn make_runnable(_: &File) -> io::Result<()> {
+    Ok(())
+}
+
 /// Keeps a console program from opening a window.
 pub(crate) fn prepare(command: &mut Command) {
     /// Win32 `CREATE_NO_WINDOW`.

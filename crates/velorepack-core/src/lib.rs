@@ -38,7 +38,14 @@ pub enum Error {
     DuplicateDefinition(String),
     #[error("The file is damaged: {0}.")]
     Damaged(&'static str),
-    #[error("This isn't the official Velociraptor 0.77.6 Windows amd64 exe.")]
+    #[cfg_attr(
+        windows,
+        error("This isn't the official Velociraptor 0.77.6 Windows amd64 exe.")
+    )]
+    #[cfg_attr(
+        not(windows),
+        error("This isn't one of the two official Velociraptor 0.77.6 files that are needed.")
+    )]
     NotOfficialBase,
     #[error("The Velociraptor exe does not carry a valid Rapid7 signature.")]
     BaseSignature,

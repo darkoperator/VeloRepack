@@ -330,10 +330,15 @@ mod tests {
     #[test]
     #[ignore = "needs VELOREPACK_BASE_EXE"]
     fn velociraptor_agrees() {
-        let exe = std::env::var_os("VELOREPACK_BASE_EXE").expect("VELOREPACK_BASE_EXE");
-        let exe = std::path::absolute(exe).unwrap();
+        let var = if cfg!(windows) {
+            "VELOREPACK_BASE_EXE"
+        } else {
+            "VELOREPACK_READER"
+        };
+        let exe = std::path::absolute(std::env::var_os(var).expect(var)).unwrap();
         let store = tempfile::tempdir().unwrap();
         let base = crate::base::BaseStore::at(store.path().into());
+        // Refuses any other file.
         base.import(&exe).unwrap_or_else(|e| panic!("{e}"));
         for (name, pem, is_usable) in cases() {
             // As long as the password that a collector makes up.

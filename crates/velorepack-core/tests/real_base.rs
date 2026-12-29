@@ -2,16 +2,14 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use velorepack_core::base::{BaseExe, BaseStore};
-use velorepack_core::catalog::{Catalog, Destination, extra_paths_definition};
+use velorepack_core::catalog::{Catalog, Destination};
 use velorepack_core::config::CollectorConfig;
 use velorepack_core::save::{IfExists, SaveRequest, Saved, estimate, save};
 use velorepack_core::settings::{Protection, Settings, upload_fields};
@@ -34,9 +32,14 @@ fn base_exe() -> PathBuf {
 
 /// The design rests on `Windows.Search.FileFinder` accepting the typed paths from another
 /// artifact. This collects only from a temp folder made here.
+#[cfg(windows)]
 #[test]
 #[ignore = "needs VELOREPACK_BASE_EXE"]
 fn extra_paths_collects_exactly_what_was_typed() {
+    use std::io::Read;
+    use std::process::Command;
+    use velorepack_core::catalog::extra_paths_definition;
+
     let exe = base_exe();
     let temp = tempfile::tempdir().unwrap();
     // A glob matches the names a folder lists, so an 8.3 short name in %TEMP% (`USERNA~1`)
@@ -117,9 +120,13 @@ impl Sample {
         let source =
             PathBuf::from(std::env::var_os("VELOREPACK_SAMPLE").expect("VELOREPACK_SAMPLE"));
         let dir = tempfile::tempdir().unwrap();
-        let base = BaseStore::at(dir.path().join("base"))
-            .import(&base_exe())
-            .unwrap();
+        let store = BaseStore::at(dir.path().join("base"));
+        let mut base = store.import(&base_exe()).unwrap();
+        if !cfg!(windows) {
+            let reader = std::env::var_os("VELOREPACK_READER").expect("VELOREPACK_READER");
+            base = store.import(Path::new(&reader)).unwrap();
+        }
+        let base = base.unwrap();
         let opened = open_path(&source, Catalog::builtin()).unwrap_or_else(|e| panic!("{e}"));
         Self {
             dir,

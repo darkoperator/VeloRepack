@@ -6,8 +6,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Div, IntoElement, div, px};
-use velorepack_core::base::PIN;
+use gpui_kit::{AnyElement, App, Context, Div, IntoElement, SharedString, div, px};
+use velorepack_core::base::{Pin, needed};
 
 use super::section::muted;
 use super::{Tone, banner, base_version, choose_file, text};
@@ -23,16 +23,9 @@ impl AppState {
         };
         let locked = !self.can_get_base();
         let checkable = reason.is_some();
-        let file = PIN.url.rsplit('/').next().unwrap_or_default();
+        let words = Words::about(needed(), &version);
 
-        let download = option(
-            "Download",
-            "download-about",
-            "From Velociraptor's releases on GitHub, about 29 MB. Nothing is downloaded until you \
-             press the button.",
-            cx,
-        )
-        .child(
+        let download = option("Download", "download-about", words.download, cx).child(
             h_flex().child(
                 Button::new("download")
                     .primary()
@@ -44,24 +37,18 @@ impl AppState {
                     })),
             ),
         );
-        let import = option(
-            "Import",
-            "import-about",
-            "For a computer without internet access, or a proxy that asks for a sign-in. Download \
-             this file on another computer and choose it here, as it is or unpacked:",
-            cx,
-        )
-        .child(text("base-file", file.into()).text_sm())
-        .child(
-            h_flex().child(
-                Button::new("import")
-                    .label("Import…")
-                    .disabled(locked)
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        choose_file(cx, |this, path, cx| this.import_base(path, cx)).detach();
-                    })),
-            ),
-        );
+        let import = option("Import", "import-about", words.import, cx)
+            .child(text("base-file", words.files.into()).text_sm())
+            .child(
+                h_flex().child(
+                    Button::new("import")
+                        .label("Import…")
+                        .disabled(locked)
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            choose_file(cx, |this, path, cx| this.import_base(path, cx)).detach();
+                        })),
+                ),
+            );
         let back = match self.doc {
             Some(_) => "Back to the collector",
             None => "Not now",
@@ -78,11 +65,7 @@ impl AppState {
                     .font_semibold()
                     .child(format!("Set up Velociraptor {version}")),
             )
-            .child(format!(
-                "VeloRepack saves every collector onto the official Velociraptor {version} exe for \
-                 64-bit Windows, and needs its own copy of it. You can open and view collectors \
-                 without it."
-            ))
+            .child(words.intro)
             .children(reason.map(|reason| banner("base-reason", Tone::Error, reason, cx)))
             // Above the buttons, so that it is in view in a small window too.
             .children(self.base.work.as_ref().map(|work| progress(work, cx)))
@@ -92,12 +75,15 @@ impl AppState {
                     .clone()
                     .map(|error| banner("base-error", Tone::Error, error, cx)),
             )
+            .children(
+                self.base
+                    .note
+                    .clone()
+                    .map(|note| banner("base-note", Tone::Info, note, cx)),
+            )
             .child(download)
             .child(import)
-            .child(muted(
-                "Either way, only the exact file that Rapid7 published and signed is accepted.",
-                cx,
-            ))
+            .child(muted(words.accepted, cx))
             .child(
                 h_flex()
                     .gap_2()
@@ -163,8 +149,59 @@ impl AppState {
     }
 }
 
+/// What the screen says about the official files.
+struct Words {
+    intro: String,
+    download: String,
+    import: &'static str,
+    files: String,
+    accepted: &'static str,
+}
+
+impl Words {
+    fn about(files: &[Pin], version: &str) -> Self {
+        let bytes: u64 = files.iter().map(|pin| pin.gz_len).sum();
+        let mb = (bytes + 500_000) / 1_000_000;
+        let names: Vec<_> = files.iter().map(Pin::download_name).collect();
+        let intro = format!(
+            "VeloRepack saves every collector onto the official Velociraptor {version} exe for \
+             64-bit Windows, and needs its own copy of it."
+        );
+        if files.len() == 1 {
+            return Self {
+                intro: format!("{intro} You can open and view collectors without it."),
+                download: format!(
+                    "From Velociraptor's releases on GitHub, about {mb} MB. Nothing is downloaded \
+                     until you press the button."
+                ),
+                import: "For a computer without internet access, or a proxy that asks for a \
+                         sign-in. Download this file on another computer and choose it here, as it \
+                         is or unpacked:",
+                files: names.concat(),
+                accepted: "Either way, only the exact file that Rapid7 published and signed is \
+                           accepted.",
+            };
+        }
+        Self {
+            intro: format!(
+                "{intro} It also needs Velociraptor for macOS, which checks each saved collector \
+                 by reading its settings. You can open and view collectors without them."
+            ),
+            download: format!(
+                "From Velociraptor's releases on GitHub, about {mb} MB in all. Nothing is \
+                 downloaded until you press the button."
+            ),
+            import: "For a computer without internet access, or a proxy that asks for a sign-in. \
+                     Download these files on another computer and choose them here one after the \
+                     other, as they are or unpacked:",
+            files: names.join("\n"),
+            accepted: "Either way, only the exact files that Rapid7 published are accepted.",
+        }
+    }
+}
+
 /// One way to get the exe.
-fn option(title: &'static str, id: &'static str, about: &'static str, cx: &App) -> Div {
+fn option(title: &'static str, id: &'static str, about: impl Into<SharedString>, cx: &App) -> Div {
     v_flex()
         .gap_2()
         .p_4()
@@ -225,5 +262,27 @@ fn received(download: &Download) -> String {
         Some(total) => format!("{} of {} MB", mb(download.done), mb(total)),
         None if download.done == 0 => "Connecting…".into(),
         None => format!("{} MB", mb(download.done)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use velorepack_core::base::{MAC_READER, PIN};
+
+    use super::*;
+
+    #[test]
+    fn the_files_are_named_with_their_size() {
+        let one = Words::about(&[PIN], "0.77.6");
+        assert!(one.download.contains("about 29 MB. Nothing"));
+        assert_eq!(one.files, "velociraptor-v0.77.6-windows-amd64.exe.gz");
+        assert!(!one.intro.contains("macOS"));
+        let two = Words::about(&[PIN, MAC_READER], "0.77.6");
+        assert!(two.download.contains("about 55 MB in all"));
+        assert_eq!(
+            two.files,
+            "velociraptor-v0.77.6-windows-amd64.exe.gz\nvelociraptor-v0.77.6-darwin-arm64.gz"
+        );
+        assert!(two.intro.contains("macOS"));
     }
 }

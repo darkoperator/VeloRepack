@@ -1,9 +1,9 @@
 use std::ffi::CString;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, Metadata, Permissions};
 use std::io::{self, ErrorKind};
 use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -42,6 +42,11 @@ pub(crate) fn is_in_use(_: &io::Error) -> bool {
 /// macOS has no error for this.
 pub(crate) fn is_antivirus(_: &io::Error) -> bool {
     false
+}
+
+/// Lets the user, and nobody else, run the file as a program.
+pub(crate) fn make_runnable(file: &File) -> io::Result<()> {
+    file.set_permissions(Permissions::from_mode(0o700))
 }
 
 /// There is no window to keep a program from opening.
@@ -106,7 +111,6 @@ fn identity(file: &Metadata) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn new_files_are_private() {

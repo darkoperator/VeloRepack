@@ -51,7 +51,8 @@ impl Order {
 pub trait Backend: Send + Sync {
     /// Whether the base exe is there. An error says what is wrong with the one that is.
     fn ready(&self) -> Job<bool>;
-    fn import(&self, file: PathBuf) -> Job<()>;
+    /// The names of the official files that are still missing.
+    fn import(&self, file: PathBuf) -> Job<Vec<&'static str>>;
     fn download(&self, progress: OnProgress, cancel: Arc<AtomicBool>) -> Job<()>;
     /// The bytes that the settings need and those available.
     fn estimate(&self, config: CollectorConfig, settings: Settings) -> Job<(usize, usize)>;
@@ -94,8 +95,17 @@ impl Backend for Official {
         self.with_store(|store| Ok(store.ready()?.is_some()))
     }
 
-    fn import(&self, file: PathBuf) -> Job<()> {
-        self.with_store(move |store| store.import(&file).map(drop))
+    fn import(&self, file: PathBuf) -> Job<Vec<&'static str>> {
+        self.with_store(move |store| {
+            if store.import(&file)?.is_some() {
+                return Ok(Vec::new());
+            }
+            Ok(store
+                .missing()
+                .iter()
+                .map(|pin| pin.download_name())
+                .collect())
+        })
     }
 
     fn download(&self, progress: OnProgress, cancel: Arc<AtomicBool>) -> Job<()> {

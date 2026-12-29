@@ -53,6 +53,8 @@ struct Parts {
     saves: Vec<(PathBuf, IfExists)>,
     downloads: usize,
     imports: Vec<PathBuf>,
+    /// What the next import leaves missing.
+    still_missing: Vec<&'static str>,
 }
 
 /// Reads the settings back as the official exe would.
@@ -77,6 +79,7 @@ impl World {
             saves: Vec::new(),
             downloads: 0,
             imports: Vec::new(),
+            still_missing: Vec::new(),
         })))
     }
 
@@ -125,13 +128,16 @@ impl Backend for World {
         })
     }
 
-    fn import(&self, file: PathBuf) -> Job<()> {
+    fn import(&self, file: PathBuf) -> Job<Vec<&'static str>> {
         let world = self.clone();
         Box::pin(async move {
             world.set(|parts| parts.imports.push(file));
             world.turn().await?;
-            world.set(|parts| parts.stored = Stored::Good);
-            Ok(())
+            let missing = world.set(|parts| std::mem::take(&mut parts.still_missing));
+            if missing.is_empty() {
+                world.set(|parts| parts.stored = Stored::Good);
+            }
+            Ok(missing)
         })
     }
 
@@ -773,14 +779,37 @@ fn a_base_can_be_imported(cx: &mut TestAppContext) {
     };
     world.set(|parts| parts.error = Some(Error::NotOfficialBase));
     import(&mut ui);
-    assert_eq!(
-        ui.words("base-error"),
-        "This isn't the official Velociraptor 0.77.6 Windows amd64 exe."
-    );
+    assert_eq!(ui.words("base-error"), Error::NotOfficialBase.to_string());
     import(&mut ui);
     assert!(ui.there("open") && !ui.there("import"));
     assert_eq!(world.set(|parts| parts.imports.len()), 2);
     assert_eq!(world.set(|parts| parts.downloads), 0);
+}
+
+#[gpui_kit::test]
+fn an_import_says_which_file_is_still_missing(cx: &mut TestAppContext) {
+    let world = World::with(Stored::Nothing);
+    let mut ui = Ui::started(cx, &world);
+    let import = |ui: &mut Ui| {
+        ui.click("import");
+        ui.cx
+            .simulate_path_prompt_response(|_| Some(vec!["velociraptor.gz".into()]));
+        ui.settle();
+    };
+    world.set(|parts| parts.still_missing = vec!["other.gz"]);
+    import(&mut ui);
+    assert_eq!(ui.words("base-note"), "Stored. Still missing: other.gz.");
+    assert!(!ui.there("base-error") && !ui.disabled("import") && !ui.disabled("download"));
+    assert!(
+        ui.app
+            .read_with(ui.cx, |app, _| app.base.status == Status::Missing(None))
+    );
+    // It goes away once it no longer holds.
+    world.set(|parts| parts.error = Some(Error::NotOfficialBase));
+    import(&mut ui);
+    assert!(ui.there("base-error") && !ui.there("base-note"));
+    import(&mut ui);
+    assert!(ui.there("open") && !ui.there("base-note"));
 }
 
 #[gpui_kit::test]
@@ -1309,6 +1338,12 @@ fn a_real_save_reads_back_as_intended(cx: &mut TestAppContext) {
     ui.click("import");
     ui.cx.simulate_path_prompt_response(|_| Some(vec![exe]));
     ui.settle();
+    if !cfg!(windows) {
+        let reader = file("VELOREPACK_READER");
+        ui.click("import");
+        ui.cx.simulate_path_prompt_response(|_| Some(vec![reader]));
+        ui.settle();
+    }
     ui.open(source);
     ui.state(|app| {
         app.set_temp_folder("E:\\Temp".into());

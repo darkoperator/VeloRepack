@@ -258,9 +258,24 @@ fn convert(
 
     // A store of its own, so that nothing is left in the app's.
     let store = tempfile::tempdir()?;
-    let base = BaseStore::at(store.path().join("base"))
-        .import(&options.base)
-        .map_err(|e| format!("Can't use {}: {e}", options.base.display()))?;
+    let base = {
+        let store = BaseStore::at(store.path().join("base"));
+        let import = |path: &Path| {
+            store
+                .import(path)
+                .map_err(|e| format!("Can't use {}: {e}", path.display()))
+        };
+        let mut base = import(&options.base)?;
+        // On a Mac another one reads the result.
+        if base.is_none()
+            && let Some(reader) = std::env::var_os("VELOREPACK_READER")
+        {
+            base = import(Path::new(&reader))?;
+        }
+        base.ok_or(
+            "A second official file is needed: set VELOREPACK_READER to the one for macOS arm64.",
+        )?
+    };
     let acknowledged: BTreeSet<String> = opened
         .notes
         .iter()
