@@ -149,10 +149,13 @@ impl BaseStore {
 
     /// The stored files, or `None` if one is not there yet. Rehashes them.
     pub fn ready(&self) -> Result<Option<BaseExe>, Error> {
+        let mut all_there = true;
+        // Looks at each, so that a damaged one is reported even if another is not there.
         for pin in self.pins {
-            if !self.stored(pin).is_there()? {
-                return Ok(None);
-            }
+            all_there &= self.stored(pin).is_there()?;
+        }
+        if !all_there {
+            return Ok(None);
         }
         let (Some(exe), Some(reader)) = (self.pins.first(), self.pins.last()) else {
             return Ok(None);

@@ -338,8 +338,10 @@ mod tests {
         let exe = std::path::absolute(std::env::var_os(var).expect(var)).unwrap();
         let store = tempfile::tempdir().unwrap();
         let base = crate::base::BaseStore::at(store.path().into());
-        // Refuses any other file.
+        // Refuses any other file. The copy can be run, which the original perhaps can't on a Mac.
         base.import(&exe).unwrap_or_else(|e| panic!("{e}"));
+        let name = crate::base::needed().last().unwrap().file_name;
+        let exe = store.path().join(name);
         for (name, pem, is_usable) in cases() {
             // As long as the password that a collector makes up.
             let query = format!(

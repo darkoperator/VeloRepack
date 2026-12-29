@@ -324,6 +324,12 @@ fn one_of_two_files_is_not_ready() {
     assert!(matches!(store.ready(), Err(Error::BaseTampered)));
     assert_eq!(missing(&store), ["first"]);
     assert!(store.import(&path).unwrap().is_none());
+
+    // The same with the last one, while the first is not there at all.
+    fs::remove_file(store.dir.join("first")).unwrap();
+    fs::write(store.dir.join("second"), "changed").unwrap();
+    assert!(matches!(store.ready(), Err(Error::BaseTampered)));
+    assert_eq!(missing(&store), ["first", "second"]);
 }
 
 #[test]
@@ -529,6 +535,9 @@ fn simultaneous_imports_leave_one_good_base() {
     let (_dir, store) = store();
     fs::create_dir_all(&store.dir).unwrap();
     fs::write(store.dir.join(PIN.file_name), b"MZ changed").unwrap();
+    if !cfg!(windows) {
+        store.import(&real("VELOREPACK_READER")).unwrap();
+    }
     thread::scope(|scope| {
         let imports: Vec<_> = (0..4)
             .map(|_| scope.spawn(|| store.import(&source).map(drop)))
@@ -537,7 +546,6 @@ fn simultaneous_imports_leave_one_good_base() {
             import.join().unwrap().unwrap();
         }
     });
-    import_real(&store, "VELOREPACK_BASE_EXE");
     assert!(store.ready().unwrap().is_some());
     assert_eq!(stored_names(&store), needed_names());
 }
