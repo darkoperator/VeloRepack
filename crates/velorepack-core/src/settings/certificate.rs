@@ -10,7 +10,7 @@ use windows_sys::Win32::Security::Cryptography::{
     CertGetPublicKeyLength, CertVerifyTimeValidity, X509_ASN_ENCODING,
 };
 
-use super::pem::{decoded, der_sequence, first_block, is_der};
+use super::pem::{decoded, der_sequence, first_block, is_der, is_der_extension};
 
 /// Below some 1440 bits the password doesn't fit. 2048 is the smallest size in general use.
 const MIN_BITS: u32 = 2048;
@@ -118,7 +118,7 @@ impl Context {
             let kind = unsafe { std::ffi::CStr::from_ptr(extension.pszObjId.cast()) };
             let is_standard =
                 kind.to_bytes().starts_with(b"2.5.29.") || kind == c"1.3.6.1.5.5.7.1.1";
-            !is_standard || is_der(bytes(extension.Value.pbData, extension.Value.cbData))
+            !is_standard || is_der_extension(bytes(extension.Value.pbData, extension.Value.cbData))
         });
         // Windows turns the number around, so its sign is in the last byte.
         let serial = bytes(info.SerialNumber.pbData, info.SerialNumber.cbData);
@@ -198,6 +198,28 @@ mod tests {
         pem("CERTIFICATE", &der)
     }
 
+    /// The good certificate with its last extension turned into another name of a made-up kind,
+    /// whose value has a tag of two bytes. `outer` are the parts around that extension.
+    fn with_long_tag(outer: &[usize], extension: usize) -> String {
+        let name = b"\x30\x0f\xa0\x0d\x06\x03\x2a\x03\x04\xa0\x06\xbf\x1f\x03\x02\x01\x05";
+        let value = [&b"\x06\x03\x55\x1d\x11\x04\x11"[..], name].concat();
+        let new = [&[0x30, value.len() as u8][..], &value].concat();
+        let mut der = der(RSA_CERTIFICATE);
+        let old = usize::from(der[extension + 1]) + 2;
+        let more = new.len() - old;
+        der.splice(extension..extension + old, new);
+        for &at in outer {
+            if der[at + 1] == 0x82 {
+                let len = u16::from_be_bytes([der[at + 2], der[at + 3]]) + more as u16;
+                der[at + 2..at + 4].copy_from_slice(&len.to_be_bytes());
+            } else {
+                der[at + 1] += more as u8;
+                assert!(der[at + 1] < 0x80);
+            }
+        }
+        pem("CERTIFICATE", &der)
+    }
+
     /// Certificates and whether `pk_encrypt` can use them.
     fn cases() -> Vec<(&'static str, String, bool)> {
         let good = der(RSA_CERTIFICATE);
@@ -264,6 +286,11 @@ mod tests {
             ("needless byte in a length", padded(&[], 0), false),
             ("the same further in", padded(&parts[..2], parts[2]), false),
             ("the same in the key", padded(&parts[..4], parts[4]), false),
+            (
+                "long tag in a name",
+                with_long_tag(&extension[..4], extension[4]),
+                true,
+            ),
             (
                 "the same in an extension",
                 padded(&extension, basic + 8),

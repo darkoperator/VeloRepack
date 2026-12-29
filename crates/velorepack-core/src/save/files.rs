@@ -1,5 +1,6 @@
 //! Creating, publishing and deleting the files of a save.
 
+use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::os::windows::ffi::OsStrExt;
@@ -64,10 +65,12 @@ pub(super) fn publish(
     };
     // Looked at under its second name, which no other program uses. A program that has the file
     // open can still write to it, so this is asked again before the file is deleted.
-    let is_agreed = || match if_exists {
-        IfExists::Replace(agreed) => Existing::at(&previous) == Some(agreed),
+    let is_agreed_at = |path: &Path| match if_exists {
+        IfExists::Replace(agreed) => Existing::at(path) == Some(agreed),
         IfExists::Refuse => true,
     };
+    let is_agreed = || is_agreed_at(&previous);
+    let was_changed = Cell::new(false);
     let changed = || Error::OutputChanged { path: dest.into() };
     if !matches!(aside, Aside::Nothing) && !is_agreed() {
         return Err(match aside {
@@ -80,13 +83,23 @@ pub(super) fn publish(
     }
     let moved = match aside {
         // Replaces `dest` in one step, so that there is a complete file at every moment. A file
-        // that another program puts there between the look above and this is lost; the two are
-        // next to each other to keep that moment as short as it can be.
-        Aside::Linked => patiently(|| fs::rename(temp, dest)),
+        // that another program puts there right between the look and the renaming is lost, so
+        // each attempt looks again.
+        Aside::Linked => patiently(|| {
+            if !is_agreed_at(dest) {
+                was_changed.set(true);
+                return Err(ErrorKind::Other.into());
+            }
+            fs::rename(temp, dest)
+        }),
         Aside::Moved | Aside::Nothing => patiently(|| rename_new(temp, dest)),
     };
     if let Err(e) = moved {
-        let cause = explain(e);
+        let cause = if was_changed.get() {
+            changed()
+        } else {
+            explain(e)
+        };
         return Err(match aside {
             Aside::Nothing => cause,
             // `dest` was not touched.
@@ -158,15 +171,25 @@ fn set_aside(
     }
 }
 
-/// Removes the second name of the file at `dest`, which was not touched.
+/// Removes the second name of the file at `dest`, which was not touched. If another file is there
+/// by now, the second name is the only one left, and stays.
 fn drop_second_name(previous: PathBuf, dest: &Path, cause: Error) -> Error {
-    match patiently(|| fs::remove_file(&previous)) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Error::SecondName {
-            path: dest.into(),
-            previous,
-            cause: Box::new(cause),
-        },
-        _ => cause,
+    let is_second = Existing::at(dest).is_some_and(|file| Some(file) == Existing::at(&previous));
+    let is_gone = if is_second {
+        match patiently(|| fs::remove_file(&previous)) {
+            Ok(()) => true,
+            Err(e) => e.kind() == ErrorKind::NotFound,
+        }
+    } else {
+        fs::symlink_metadata(&previous).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    };
+    if is_gone {
+        return cause;
+    }
+    Error::SecondName {
+        path: dest.into(),
+        previous,
+        cause: Box::new(cause),
     }
 }
 

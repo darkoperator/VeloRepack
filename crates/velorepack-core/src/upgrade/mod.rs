@@ -399,7 +399,7 @@ fn note_size_filter(c: &CollectorConfig, notes: &mut Notes) {
     }
 }
 
-/// VQL with a blank for each comment and an empty text for each text.
+/// VQL with a blank for each comment, and nothing inside texts and names in backticks.
 fn without_comments_and_texts(vql: &str) -> String {
     let mut code = String::new();
     let mut rest = vql;
@@ -426,9 +426,8 @@ fn without_comments_and_texts(vql: &str) -> String {
             end.map_or(rest.len(), |at| at + 2)
         } else if next == '`' {
             // A name, in which quotes mean nothing.
-            let len = 1 + after(&rest[1..], "`");
-            code.push_str(&rest[..len]);
-            len
+            code.push_str("``");
+            1 + after(&rest[1..], "`")
         } else {
             code.push(next);
             next.len_utf8()

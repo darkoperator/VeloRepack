@@ -82,12 +82,17 @@ pub(super) struct Der<'a> {
     pub rest: &'a [u8],
 }
 
+/// Whether the first byte says that the tag goes on in the next ones.
+fn has_long_tag(bytes: &[u8]) -> bool {
+    const LONG_TAG: u8 = 0x1f;
+    bytes.first().is_some_and(|tag| tag & LONG_TAG == LONG_TAG)
+}
+
 /// The value that `bytes` start with. Like Go, this refuses tags of more than one byte and lengths
 /// that are written longer than they need to be, which Windows accepts.
 pub(super) fn der_value(bytes: &[u8]) -> Option<Der<'_>> {
-    const LONG_TAG: u8 = 0x1f;
     let (&[tag, first], rest) = bytes.split_first_chunk::<2>()?;
-    if tag & LONG_TAG == LONG_TAG {
+    if has_long_tag(bytes) {
         return None;
     }
     let (len, rest) = match first {
@@ -118,17 +123,30 @@ pub(super) fn der_sequence(bytes: &[u8]) -> Option<&[u8]> {
 /// Whether `bytes` are DER values, one after another, with nothing but such values inside those
 /// that consist of others.
 pub(super) fn is_der(bytes: &[u8]) -> bool {
-    // Deeper than any certificate.
-    is_der_within(bytes, 32)
+    is_der_within(bytes, MAX_DEPTH, false)
 }
 
-fn is_der_within(mut bytes: &[u8], depth: u8) -> bool {
+/// The same for the content of a certificate's extension. A name in there can hold values of any
+/// kind, which Go passes over, so one with a longer tag is no fault. What follows it in the same
+/// part is not looked at.
+pub(super) fn is_der_extension(bytes: &[u8]) -> bool {
+    is_der_within(bytes, MAX_DEPTH, true)
+}
+
+/// Deeper than any certificate.
+const MAX_DEPTH: u8 = 32;
+
+fn is_der_within(mut bytes: &[u8], depth: u8, allows_long_tags: bool) -> bool {
     const CONSTRUCTED: u8 = 0x20;
     while !bytes.is_empty() {
+        if allows_long_tags && has_long_tag(bytes) {
+            return true;
+        }
         let Some(value) = der_value(bytes) else {
             return false;
         };
-        if value.tag & CONSTRUCTED != 0 && (depth == 0 || !is_der_within(value.content, depth - 1))
+        if value.tag & CONSTRUCTED != 0
+            && (depth == 0 || !is_der_within(value.content, depth - 1, allows_long_tags))
         {
             return false;
         }

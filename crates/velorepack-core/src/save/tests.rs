@@ -909,6 +909,30 @@ fn a_previous_file_that_cannot_be_deleted_is_reported() {
     assert_eq!(fs::read(&dest).unwrap(), b"new");
 }
 
+/// Another program puts its own file in the place of the agreed one at the worst moment.
+#[test]
+fn a_file_that_takes_the_place_of_the_agreed_one_survives() {
+    let (dir, temp, dest) = ready_to_publish();
+    let link = |from: &Path, to: &Path| {
+        fs::hard_link(from, to)?;
+        fs::remove_file(from)?;
+        fs::write(from, "theirs")
+    };
+    let check = || panic!("it was published");
+    let error = publish(&temp, &dest, agreed(&dest, true), link, check).expect_err("saved");
+    let text = error.to_string();
+    let Error::SecondName {
+        previous, cause, ..
+    } = error
+    else {
+        panic!("{text}");
+    };
+    assert!(matches!(*cause, Error::OutputChanged { .. }), "{text}");
+    assert_eq!(fs::read(&dest).unwrap(), b"theirs");
+    assert_eq!(fs::read(&previous).unwrap(), b"old");
+    assert_eq!(count(&dir), 3);
+}
+
 /// It could be written to at any moment, also right before it is deleted.
 #[test]
 fn a_previous_file_that_is_open_for_writing_is_kept() {
