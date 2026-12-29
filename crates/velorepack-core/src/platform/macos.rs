@@ -1,6 +1,7 @@
-use std::ffi::CString;
-use std::fs::{self, File, Metadata, Permissions};
+use std::ffi::{CString, c_int, c_uint, c_void};
+use std::fs::{self, File, Metadata, Permissions, TryLockError};
 use std::io::{self, ErrorKind};
+use std::os::fd::AsRawFd;
 use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt, PermissionsExt};
@@ -19,14 +20,64 @@ pub(crate) fn open_locked(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
-/// Creates a file that no other user can read, as it may be about to hold passwords.
+/// Creates a file that no other user can read, as it may be about to hold passwords. Disks without
+/// rights for single files, such as those with exFAT, can't keep others out.
 pub(crate) fn create_locked(path: &Path) -> io::Result<File> {
-    File::options()
+    let file = File::options()
         .read(true)
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)
+        .open(path)?;
+    if let Err(error) = drop_inherited_rights(&file) {
+        // It is empty, and nobody asked for it.
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    // Only for `remove_unused`. Not every disk can do it.
+    let _ = file.try_lock();
+    Ok(file)
+}
+
+/// Removes the access control list that a new file can get from its folder, and that can let others
+/// read it whatever its mode says.
+fn drop_inherited_rights(file: &File) -> io::Result<()> {
+    const ACL_TYPE_EXTENDED: c_uint = 0x100;
+    // SAFETY: these are the declarations of `sys/acl.h`, where `acl_t` is a pointer.
+    unsafe extern "C" {
+        fn acl_init(count: c_int) -> *mut c_void;
+        fn acl_set_fd_np(fd: c_int, acl: *mut c_void, kind: c_uint) -> c_int;
+        fn acl_free(object: *mut c_void) -> c_int;
+    }
+    // SAFETY: the list is used only between its creation and its release, and the file is open.
+    let done = unsafe {
+        let empty = acl_init(1);
+        if empty.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let done = match acl_set_fd_np(file.as_raw_fd(), empty, ACL_TYPE_EXTENDED) {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        };
+        acl_free(empty);
+        done
+    };
+    match done {
+        // The disk has no such lists.
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) => Ok(()),
+        done => done,
+    }
+}
+
+/// Deletes a file from `create_locked`, unless the program that made it still has it open.
+pub(crate) fn remove_unused(path: &Path) -> io::Result<()> {
+    let file = File::open(path)?;
+    match file.try_lock() {
+        Err(TryLockError::WouldBlock) => return Err(ErrorKind::ResourceBusy.into()),
+        // The disk can't lock, or nobody has.
+        Err(TryLockError::Error(_)) | Ok(()) => {}
+    }
+    fs::remove_file(path)
 }
 
 /// Opens a file to read it. Whether somebody else can write to it is not known on macOS.
@@ -118,6 +169,24 @@ mod tests {
         let file = create_locked(&dir.path().join("a")).unwrap();
         let mode = file.metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn new_files_take_no_rights_from_their_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let rule = "everyone allow read,file_inherit,directory_inherit";
+        let run = |program: &str, args: &[&str], path: &Path| {
+            let done = Command::new(program).args(args).arg(path).output().unwrap();
+            assert!(done.status.success(), "{done:?}");
+            String::from_utf8(done.stdout).unwrap()
+        };
+        run("/bin/chmod", &["+a", rule], dir.path());
+        let (ordinary, private) = (dir.path().join("ordinary"), dir.path().join("private"));
+        fs::write(&ordinary, "").unwrap();
+        create_locked(&private).unwrap();
+        // Shows that the rule is passed on, so that the other result means something.
+        assert!(run("/bin/ls", &["-le"], &ordinary).contains("allow read"));
+        assert!(!run("/bin/ls", &["-le"], &private).contains("allow"));
     }
 
     #[test]

@@ -17,7 +17,7 @@ use tempfile::TempPath;
 
 use crate::Error;
 use crate::platform::{
-    app_data_root, create_locked, is_in_use, make_runnable, open_locked, signed_by,
+    app_data_root, create_locked, is_in_use, make_runnable, open_locked, remove_unused, signed_by,
 };
 
 /// An official file that this version of the app accepts.
@@ -321,7 +321,7 @@ impl BaseStore {
                 .and_then(|m| m.modified())
                 .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LEFTOVER_AGE));
             if old && name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX) {
-                let _ = fs::remove_file(entry.path());
+                let _ = remove_unused(&entry.path());
             }
         }
     }

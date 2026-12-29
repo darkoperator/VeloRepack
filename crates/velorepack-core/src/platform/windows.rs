@@ -37,6 +37,11 @@ pub(crate) fn create_locked(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// Deletes a file from `create_locked`, unless the program that made it still has it open.
+pub(crate) fn remove_unused(path: &Path) -> io::Result<()> {
+    fs::remove_file(path)
+}
+
 /// Opens a file so that nobody can write to it until it is closed. Fails if somebody already can.
 pub(crate) fn open_unwritable(path: &Path) -> io::Result<File> {
     File::options()

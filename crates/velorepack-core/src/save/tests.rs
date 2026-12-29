@@ -322,12 +322,16 @@ fn refuses_source_and_base() {
 
     let mut others = vec![
         case.source.clone(),
-        case.source.to_string_lossy().to_uppercase().into(),
         folder.join("..").join("in").join(&name),
         case.source.canonicalize().unwrap(),
         hard_link,
         root.join("junction").join(&name),
     ];
+    let upper = PathBuf::from(case.source.to_string_lossy().to_uppercase());
+    // Some disks of a Mac tell them apart.
+    if cfg!(windows) || upper.exists() {
+        others.push(upper);
+    }
     let symlink = root.join("symlink.exe");
     #[cfg(windows)]
     {
@@ -382,15 +386,15 @@ fn the_base_folder_is_off_limits() {
     junction(&link, &store);
     let check =
         |folder: &Path| check_destination(&folder.join("new.exe"), &case.source, b"", Some(&store));
-    for folder in [
-        &store,
-        &inner,
-        &link,
-        &case.dir.path().join("sTORE"),
-        &inner.join(".."),
-    ] {
+    let mut folders = vec![store.clone(), inner.clone(), link, inner.join("..")];
+    let other_case = case.dir.path().join("sTORE");
+    // Some disks of a Mac tell them apart.
+    if cfg!(windows) || other_case.exists() {
+        folders.push(other_case);
+    }
+    for folder in folders {
         assert!(
-            matches!(check(folder), Err(Error::ReplacesBase)),
+            matches!(check(&folder), Err(Error::ReplacesBase)),
             "{folder:?}"
         );
     }
@@ -641,12 +645,15 @@ fn largest_definitions_by_compressed_size() {
 
 #[test]
 fn suggested_names() {
+    // Only Windows takes these apart.
+    let (in_folder, root) = if cfg!(windows) {
+        (r"D:\cases\Collector-20251231-2359.exe", r"C:\")
+    } else {
+        ("/cases/Collector-20251231-2359.exe", "/")
+    };
     for (source, expected) in [
         ("Collector-TSIR.exe", "Collector-TSIR-20261228-0905.exe"),
-        (
-            r"D:\cases\Collector-20251231-2359.exe",
-            "Collector-20261228-0905.exe",
-        ),
+        (in_folder, "Collector-20261228-0905.exe"),
         (
             "Collector-20251231.exe",
             "Collector-20251231-20261228-0905.exe",
@@ -660,7 +667,7 @@ fn suggested_names() {
         ("", "Collector-20261228-0905.exe"),
         (".exe", "Collector-20261228-0905.exe"),
         ("-20251231-2359.exe", "Collector-20261228-0905.exe"),
-        (r"C:\", "Collector-20261228-0905.exe"),
+        (root, "Collector-20261228-0905.exe"),
     ] {
         let name = suggested_name(Path::new(source), (2026, 12, 28, 9, 5));
         assert_eq!(name, expected, "{source}");

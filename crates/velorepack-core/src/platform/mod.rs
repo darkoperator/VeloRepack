@@ -21,7 +21,7 @@ use windows as system;
 pub use system::needs_download;
 pub(crate) use system::{
     app_data_root, create_locked, is_antivirus, is_in_use, make_runnable, open_locked,
-    open_unwritable, prepare, rename_new, same_file, signed_by,
+    open_unwritable, prepare, remove_unused, rename_new, same_file, signed_by,
 };
 
 #[cfg(test)]
@@ -77,6 +77,18 @@ mod tests {
         let error = create_locked(&path).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
+
+    #[test]
+    fn only_unused_files_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        let file = create_locked(&path).unwrap();
+        assert!(remove_unused(&path).is_err());
+        assert!(path.exists());
+        drop(file);
+        remove_unused(&path).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]
