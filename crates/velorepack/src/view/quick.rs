@@ -490,7 +490,18 @@ impl AppState {
 /// Reads the chosen file in the background. What it holds is checked with the other settings.
 fn read_certificate(this: &mut AppState, path: PathBuf, cx: &mut Context<AppState>) {
     let name = file_name(&path);
-    let content = cx.background_spawn(async move { read_small_file(&path, "certificate") });
+    let content = async move { read_small_file(&path, "certificate") };
+    take_certificate(this, name, content, cx);
+}
+
+/// Waits for the content of a certificate file in the background and then takes it over.
+pub(super) fn take_certificate(
+    this: &mut AppState,
+    name: String,
+    content: impl Future<Output = Result<String, String>> + Send + 'static,
+    cx: &mut Context<AppState>,
+) {
+    let content = cx.background_spawn(content);
     this.await_certificate(cx.spawn(async move |this, cx| {
         let content = content.await;
         let _ = this.update(cx, |app, cx| {

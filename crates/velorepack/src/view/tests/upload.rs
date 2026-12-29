@@ -4,9 +4,12 @@ use serde_json::json;
 use velorepack_core::catalog::Destination;
 use velorepack_core::config::CollectorConfig;
 use velorepack_core::settings::upload_fields;
+use velorepack_core::test_support::{KEY_TEXT, private_key};
 
 use gpui_kit::SharedString;
 
+use super::super::quick::take_certificate;
+use super::super::upload::take_upload_file;
 use super::*;
 use crate::state::detail::{Section, Switch};
 
@@ -17,11 +20,6 @@ const DELETES: &str = "The collector deletes the zip even if the upload fails.";
 
 fn id(field: &str) -> SharedString {
     SharedString::from(format!("upload:{field}"))
-}
-
-fn key() -> String {
-    let kind = ["OPENSSH", "PRIVATE", "KEY"].join(" ");
-    format!("-----BEGIN {kind}-----\n{SECRET}\n-----END {kind}-----\n")
 }
 
 /// The base's own collector for this destination.
@@ -138,7 +136,7 @@ fn secret_fields_masked(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn keys_come_from_a_file_and_are_never_shown(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
-    let path = write(&folder, "id_upload", key().as_bytes());
+    let path = write(&folder, "id_upload", private_key().as_bytes());
     let mut ui = Ui::tall(cx, (0, 74, 5));
     ui.upload_to(Destination::Sftp);
     assert!(ui.shows("Private key is required."));
@@ -151,9 +149,9 @@ fn keys_come_from_a_file_and_are_never_shown(cx: &mut TestAppContext) {
     ui.cx.simulate_path_prompt_response(|_| Some(vec![path]));
     assert!(ui.shows("Loaded"));
     assert_eq!(label(&mut ui), "Replace…");
-    assert_eq!(ui.upload_value("privatekey"), key());
+    assert_eq!(ui.upload_value("privatekey"), private_key());
     let shown = ui.all_text();
-    assert!(!shown.contains(SECRET) && !shown.contains("BEGIN"));
+    assert!(!shown.contains(KEY_TEXT) && !shown.contains("BEGIN"));
 
     ui.click(id("privatekey:remove"));
     assert_eq!(ui.upload_value("privatekey"), "");
@@ -167,13 +165,14 @@ fn keys_come_from_a_file_and_are_never_shown(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn what_the_collector_came_with_is_shown_but_no_secret(cx: &mut TestAppContext) {
-    let args = json!({"endpoint": "srv:22", "user": "up", "privatekey": key(), "hostkey": "AAAA"});
+    let args =
+        json!({"endpoint": "srv:22", "user": "up", "privatekey": private_key(), "hostkey": "AAAA"});
     let mut ui = Ui::with_config(cx, &config(Destination::Sftp, args));
     assert_eq!(ui.label("upload"), "Upload destination: SFTP");
     ui.click("upload");
     assert_eq!(ui.value(id("endpoint")).as_deref(), Some("srv:22"));
     assert!(ui.shows("Loaded") && !ui.dirty() && ui.can_save());
-    assert!(!ui.all_text().contains(SECRET));
+    assert!(!ui.all_text().contains(KEY_TEXT));
 }
 
 /// One line can't hold it, and what isn't shown must not be flattened unnoticed.
@@ -226,7 +225,7 @@ async fn a_custom_query_must_be_replaced_to_edit_it(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn view_only_disables_upload(cx: &mut TestAppContext) {
-    let args = json!({"endpoint": "srv:22", "user": "up", "privatekey": key()});
+    let args = json!({"endpoint": "srv:22", "user": "up", "privatekey": private_key()});
     let config = config(Destination::Sftp, args);
     let mut ui = Ui::tall_with(cx, (0, 78, 0), &config);
     ui.click("upload");
@@ -253,10 +252,117 @@ fn forms_that_velociraptor_needs_are_said_beside_the_field(cx: &mut TestAppConte
 
     ui.upload_to(Destination::Sftp);
     assert!(ui.shows("The key type and the key, with one space between them and nothing else."));
-    ui.state(|app| app.set_upload_file("privatekey", Ok(key())));
+    ui.state(|app| app.set_upload_file("privatekey", Ok(private_key())));
     ui.type_into(id("endpoint"), "srv:22");
     ui.type_into(id("user"), "up");
     assert!(ui.can_save());
     ui.type_into(id("hostkey"), "srv ssh-ed25519 AAAA");
     assert!(!ui.can_save());
+}
+
+/// A file whose content arrives when the test says so.
+fn slow_file(
+    content: Result<String, String>,
+) -> (PendingRead, impl Future<Output = Result<String, String>>) {
+    let read = PendingRead::default();
+    let waiting = read.clone();
+    (read, async move {
+        waiting.released().await;
+        content
+    })
+}
+
+impl Ui<'_> {
+    /// Starts reading a key that arrives when the test says so.
+    fn read_key(&mut self, content: Result<String, String>) -> PendingRead {
+        let (read, content) = slow_file(content);
+        self.app.update(self.cx, |app, cx| {
+            take_upload_file(app, "privatekey", content, cx);
+        });
+        self.frame(|_, _| ());
+        read
+    }
+}
+
+#[gpui_kit::test]
+fn a_removed_key_does_not_come_back(cx: &mut TestAppContext) {
+    let mut ui = Ui::tall(cx, (0, 74, 5));
+    ui.upload_to(Destination::Sftp);
+    let read = ui.read_key(Ok(private_key()));
+    ui.finish(&read);
+    assert_eq!(ui.upload_value("privatekey"), private_key());
+
+    for late in [Ok(private_key()), Err("late".into())] {
+        ui.state(|app| app.set_upload_file("privatekey", Ok(private_key())));
+        let read = ui.read_key(late);
+        ui.click(id("privatekey:remove"));
+        ui.finish(&read);
+        assert_eq!(ui.upload_value("privatekey"), "");
+        assert!(!ui.shows("Loaded") && !ui.has(id("privatekey:error")));
+    }
+}
+
+#[gpui_kit::test]
+fn only_the_last_key_file_counts(cx: &mut TestAppContext) {
+    let mut ui = Ui::tall(cx, (0, 74, 5));
+    ui.upload_to(Destination::Sftp);
+    let first = ui.read_key(Ok("first".into()));
+    let second = ui.read_key(Ok(private_key()));
+    ui.finish(&second);
+    ui.finish(&first);
+    assert_eq!(ui.upload_value("privatekey"), private_key());
+
+    // Even if the user comes back to the destination before it arrives.
+    let late = ui.read_key(Ok("late".into()));
+    ui.upload_to(Destination::Smb);
+    ui.upload_to(Destination::Sftp);
+    ui.finish(&late);
+    assert_eq!(ui.upload_value("privatekey"), private_key());
+
+    // Another collector is open by then, with the same destination.
+    let late = ui.read_key(Ok("late".into()));
+    let args = json!({"endpoint": "srv:22", "user": "up", "privatekey": private_key()});
+    let exe = fake_collector(
+        AMD64,
+        Some((0, 74, 5)),
+        &config(Destination::Sftp, args).to_bytes(),
+    );
+    ui.state(|app| app.open_result("other.exe".into(), open_bytes(&exe, Catalog::builtin())));
+    ui.finish(&late);
+    assert_eq!(ui.upload_value("privatekey"), private_key());
+    assert!(!ui.dirty());
+}
+
+#[gpui_kit::test]
+fn a_late_certificate_belongs_nowhere(cx: &mut TestAppContext) {
+    let mut ui = Ui::tall(cx, (0, 74, 5));
+    let read = |ui: &mut Ui, pem: &str| {
+        let (read, content) = slow_file(Ok(pem.into()));
+        ui.app.update(ui.cx, |app, cx| {
+            take_certificate(app, format!("{pem}.pem"), content, cx);
+        });
+        read
+    };
+    let certificate = |pem: &str| Protection::Certificate(pem.into());
+    ui.state(|app| app.set_protection(ProtectionKind::Certificate));
+    let first = read(&mut ui, "first");
+    let second = read(&mut ui, "second");
+    ui.finish(&second);
+    ui.finish(&first);
+    assert_eq!(ui.settings().protection, certificate("second"));
+
+    let late = read(&mut ui, "late");
+    ui.state(|app| app.set_protection(ProtectionKind::None));
+    ui.state(|app| app.set_protection(ProtectionKind::Certificate));
+    ui.finish(&late);
+    assert_eq!(ui.settings().protection, certificate(""));
+
+    let late = read(&mut ui, "late");
+    let exe = fake_collector(AMD64, Some((0, 74, 5)), &sample().to_bytes());
+    ui.state(|app| {
+        app.open_result("other.exe".into(), open_bytes(&exe, Catalog::builtin()));
+        app.set_protection(ProtectionKind::Certificate);
+    });
+    ui.finish(&late);
+    assert_eq!(ui.settings().protection, certificate(""));
 }

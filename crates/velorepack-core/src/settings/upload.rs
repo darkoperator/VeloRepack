@@ -2,6 +2,7 @@
 //! the arguments its upload function gets.
 
 mod forms;
+mod keys;
 #[cfg(test)]
 mod tests;
 

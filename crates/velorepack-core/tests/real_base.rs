@@ -228,7 +228,12 @@ fn awkward(field: &str) -> String {
             let key = json!({"project_id": ODD, "private_key": pem(&["PRIVATE", "KEY"].join(" "))});
             serde_json::to_string_pretty(&key).unwrap()
         }
-        "privatekey" => pem(&["OPENSSH", "PRIVATE", "KEY"].join(" ")),
+        "privatekey" => {
+            // The frame of a key: a sequence that starts with a version.
+            let der = [&[0x30, 33, 2, 1, 0][..], &[0xfb; 30]].concat();
+            let key = BASE64_STANDARD.encode(der);
+            pem(&["PRIVATE", "KEY"].join(" ")).replace("ab+/=", &key)
+        }
         "sas_url" | "url" => {
             "https://x.example.com:8443/ü'\"%20\\c?sp=c&sig=a%2Bb%3D&x={y}#z".into()
         }

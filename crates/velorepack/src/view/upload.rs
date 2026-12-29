@@ -393,7 +393,17 @@ fn read_upload_file(
     path: PathBuf,
     cx: &mut Context<AppState>,
 ) {
-    let content = cx.background_spawn(async move { read_small_file(&path, "key") });
+    take_upload_file(this, name, async move { read_small_file(&path, "key") }, cx);
+}
+
+/// Waits for the content of a file in the background and then takes it over.
+pub(super) fn take_upload_file(
+    this: &mut AppState,
+    name: &'static str,
+    content: impl Future<Output = Result<String, String>> + Send + 'static,
+    cx: &mut Context<AppState>,
+) {
+    let content = cx.background_spawn(content);
     this.await_upload_file(cx.spawn(async move |this, cx| {
         let content = content.await;
         let _ = this.update(cx, |app, cx| {

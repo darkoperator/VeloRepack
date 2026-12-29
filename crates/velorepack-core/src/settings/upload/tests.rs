@@ -2,10 +2,11 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 
-use super::super::fixtures::{PEM, cat, private_key, read, upgraded};
+use super::super::fixtures::{PEM, cat, read, upgraded};
 use super::super::{Change, Problem, changes};
 use super::*;
 use crate::config::semantically_equal;
+use crate::test_support::{KEY_TEXT, pem, private_key, private_key_der};
 
 const SECRET: &str = "hunter2-secret";
 
@@ -41,11 +42,38 @@ fn gcs_key() -> String {
     json!({"type": "service_account", "project_id": "p", "private_key": SECRET}).to_string()
 }
 
-/// A made-up host key: its type, then a value of 32 bytes, each behind its length.
+/// Each part of a key behind its length.
+fn framed(parts: &[&[u8]]) -> Vec<u8> {
+    let part = |part: &&[u8]| [&(part.len() as u32).to_be_bytes(), *part].concat();
+    parts.iter().flat_map(part).collect()
+}
+
+/// A number of this many bytes whose first bit is set, so that it needs a zero byte ahead.
+fn number(len: usize) -> Vec<u8> {
+    [&[0][..], &vec![0x87; len]].concat()
+}
+
+/// The parts of a made-up host key that follow its type.
+fn key_values(kind: &str) -> Vec<Vec<u8>> {
+    let point = |len| [&[4][..], &vec![7; len]].concat();
+    match kind {
+        "ssh-rsa" => vec![vec![1, 0, 1], number(256)],
+        "ssh-dss" => vec![number(128), number(20), number(128), number(128)],
+        "ecdsa-sha2-nistp256" => vec![b"nistp256".into(), point(64)],
+        "ecdsa-sha2-nistp384" => vec![b"nistp384".into(), point(96)],
+        "ecdsa-sha2-nistp521" => vec![b"nistp521".into(), point(132)],
+        _ => vec![vec![7; 32]],
+    }
+}
+
+fn blob_of(kind: &str, values: &[Vec<u8>]) -> Vec<u8> {
+    let mut parts = vec![kind.as_bytes()];
+    parts.extend(values.iter().map(Vec::as_slice));
+    framed(&parts)
+}
+
 fn key_blob(kind: &str) -> Vec<u8> {
-    let parts = [kind.as_bytes(), &[7; 32]];
-    let part = |part: &[u8]| [&(part.len() as u32).to_be_bytes(), part].concat();
-    parts.map(part).concat()
+    blob_of(kind, &key_values(kind))
 }
 
 fn host_key(kind: &str) -> String {
@@ -91,7 +119,7 @@ fn complete(destination: Destination) -> Vec<(&'static str, String)> {
     };
     let value = |name: &str, value: &str| match name {
         "GCSKey" => gcs_key(),
-        "privatekey" => private_key("OPENSSH PRIVATE KEY"),
+        "privatekey" => private_key(),
         "hostkey" => host_key("ssh-ed25519"),
         _ => value.to_owned(),
     };
@@ -521,39 +549,49 @@ fn field_forms() {
     }
 }
 
-/// The start of the body of an OpenSSH key, up to the name of its cipher.
-fn openssh(encrypted: bool) -> String {
-    let start = ["b3BlbnNzaC1r", "ZXktdjEA"].concat();
-    let cipher = if encrypted {
-        "AAAACmFlczI1Ni1jdHIAAAAG"
-    } else {
-        "AAAABG5vbmUAAAAEbm9uZQAA"
-    };
-    private_key("OPENSSH PRIVATE KEY").replace("KEYBODY", &format!("{start}{cipher}\nKEYBODY"))
+/// A made-up OpenSSH key in its binary form.
+fn openssh(cipher: &str, keys: u32) -> Vec<u8> {
+    let start = framed(&[cipher.as_bytes(), cipher.as_bytes(), b""]);
+    let end = framed(&[&key_blob("ssh-ed25519"), &[7; 136]]);
+    [b"openssh-key-v1\0", &start[..], &keys.to_be_bytes(), &end].concat()
 }
 
 #[test]
 fn private_key_forms() {
     let check = |value: &str| with_value(Destination::Sftp, "privatekey", value);
+    let der = private_key_der();
+    let long = [&[0x30, 0x82, 1, 3, 2, 1, 0][..], &[7; 256]].concat();
+    let openssh_label = "OPENSSH PRIVATE KEY";
+    let mut good = vec![
+        pem("PRIVATE KEY", &long),
+        pem(openssh_label, &openssh("none", 1)),
+        // Go ignores blanks in the body.
+        private_key().replace(KEY_TEXT, &format!("\t{KEY_TEXT} ")),
+        // Some tools say more about the key first.
+        format!("Bag Attributes\n    localKeyID: 01\n{}", private_key()),
+    ];
     for kind in [
         "PRIVATE KEY",
         "RSA PRIVATE KEY",
         "EC PRIVATE KEY",
-        "OPENSSH PRIVATE KEY",
+        "DSA PRIVATE KEY",
     ] {
-        assert_eq!(check(&private_key(kind)), FINE, "{kind}");
-        assert_eq!(
-            check(&private_key(kind).replace('\n', "\r\n")),
-            FINE,
-            "{kind}"
-        );
+        good.push(pem(kind, &der));
     }
-    assert_eq!(check(&openssh(false)), FINE);
-    let old = private_key("RSA PRIVATE KEY").replace(
-        "KEYBODY",
-        "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nKEYBODY",
-    );
-    for value in [private_key("ENCRYPTED PRIVATE KEY"), old, openssh(true)] {
+    for value in good {
+        assert_eq!(check(&value), FINE, "{value}");
+        assert_eq!(check(&value.replace('\n', "\r\n")), FINE, "{value}");
+        assert_eq!(check(value.trim_end()), FINE, "{value}");
+    }
+
+    let headers = "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n";
+    let old = pem("RSA PRIVATE KEY", &[7; 40]).replacen("-----\n", &format!("-----\n{headers}"), 1);
+    for value in [
+        pem("ENCRYPTED PRIVATE KEY", &der),
+        old.replace('\n', "\r\n"),
+        old,
+        pem(openssh_label, &openssh("aes256-ctr", 1)),
+    ] {
         let mut args = complete(Destination::Sftp);
         args[2].1 = value;
         let (before, s) = switched(Destination::Sftp, &args);
@@ -563,17 +601,46 @@ fn private_key_forms() {
             "{found:?}"
         );
     }
-    let key = private_key("PRIVATE KEY");
+
+    let key = private_key();
+    let body = key.lines().nth(1).unwrap();
+    let with_body = |new: &str| key.replace(body, new);
+    let cut = |bytes: &[u8]| bytes[..bytes.len() - 1].to_vec();
     for value in [
         "PuTTY-User-Key-File-3: ssh-ed25519".to_owned(),
         PEM.to_owned(),
         // Go reads the first block only.
         format!("{PEM}{key}"),
         key.replace("-----END PRIVATE KEY-----", ""),
-        key.replace("KEYBODY\n", ""),
+        key.replace("END PRIVATE", "END RSA PRIVATE"),
         key.replace("PRIVATE", "PUBLIC"),
+        key.replace('\n', " "),
+        format!("x{key}"),
+        // Not base64, or not all of it.
+        with_body(""),
+        with_body("!!!"),
+        with_body(&format!("{body}!!!")),
+        with_body(&format!("{body}====")),
+        with_body(&body[1..]),
+        with_body(&body[..body.len() - 4]),
+        // Base64 of something else.
+        pem("PRIVATE KEY", b"some text"),
+        pem("PRIVATE KEY", &cut(&der)),
+        pem("PRIVATE KEY", &[&der[..], &[0]].concat()),
+        pem("PRIVATE KEY", &cut(&long)),
+        pem("PRIVATE KEY", &[0x30, 0]),
+        pem("PRIVATE KEY", &[0x30, 0x80, 2, 1, 0]),
+        pem("PRIVATE KEY", &[0x30, 0x89, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
+        pem("PRIVATE KEY", &openssh("none", 1)),
+        pem(openssh_label, &der),
+        pem(openssh_label, &cut(&openssh("none", 1))),
+        pem(openssh_label, &openssh("none", 2)),
+        pem(openssh_label, b"openssh-key-v1\0"),
+        // Labels that Velociraptor doesn't know.
+        pem("MADE UP PRIVATE KEY", &der),
+        pem("ANY PRIVATE KEY", &der),
     ] {
-        assert_eq!(check(&value), BLOCKS);
+        assert_eq!(check(&value), BLOCKS, "{value}");
     }
 }
 
@@ -678,6 +745,7 @@ fn hostkey_forms() {
     for kind in [
         "ssh-ed25519",
         "ssh-rsa",
+        "ssh-dss",
         "ecdsa-sha2-nistp256",
         "ecdsa-sha2-nistp384",
         "ecdsa-sha2-nistp521",
@@ -704,7 +772,7 @@ fn hostkey_forms() {
         "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into(),
         "MD5:16:27:ac:a5:76:28:2d:36:63:1b:56:4d:eb:df:a6:48".into(),
         // Without its padding.
-        host_key("ssh-rsa").trim_end_matches('=').into(),
+        host_key("ecdsa-sha2-nistp256").trim_end_matches('=').into(),
         format!("ssh-ed25519 {base64}*"),
         // The type in front must be the one inside.
         format!("ssh-rsa {base64}"),
@@ -720,6 +788,57 @@ fn hostkey_forms() {
     ] {
         assert_eq!(check(&value), BLOCKS, "{value:?}");
     }
+}
+
+#[test]
+fn hostkey_structure() {
+    let check = |kind: &str, values: &[Vec<u8>]| {
+        let key = BASE64_STANDARD.encode(blob_of(kind, values));
+        with_value(Destination::Sftp, "hostkey", &format!("{kind} {key}"))
+    };
+    for kind in [
+        "ssh-ed25519",
+        "ssh-rsa",
+        "ssh-dss",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+    ] {
+        let good = key_values(kind);
+        assert_eq!(check(kind, &good), FINE, "{kind}");
+        let more = [&good[..], &[vec![7; 32]]].concat();
+        assert_eq!(check(kind, &more), BLOCKS, "{kind}: a field more");
+        assert_eq!(check(kind, &good[1..]), BLOCKS, "{kind}: a field less");
+        for at in 0..good.len() {
+            let mut bad = good.clone();
+            bad[at].clear();
+            assert_eq!(check(kind, &bad), BLOCKS, "{kind}: field {at} empty");
+            bad[at] = [&good[at][..], &[7]].concat();
+            // Any longer number can still be one of an RSA key.
+            if kind != "ssh-rsa" && !(kind == "ssh-dss" && at > 1) {
+                assert_eq!(check(kind, &bad), BLOCKS, "{kind}: field {at} longer");
+            }
+        }
+    }
+    let (e, n) = (vec![1, 0, 1], number(256));
+    for (e, n) in [
+        (vec![0], n.clone()),
+        (vec![1], n.clone()),
+        (vec![4], n.clone()),
+        (vec![0x81], n.clone()),
+        (vec![1, 0, 0, 0, 1], n.clone()),
+        (vec![0, 1, 0, 1], n.clone()),
+        (e.clone(), n[1..].to_vec()),
+        (e.clone(), [&[0], &n[..]].concat()),
+        (e.clone(), number(64)),
+    ] {
+        assert_eq!(check("ssh-rsa", &[e.clone(), n]), BLOCKS, "{e:?}");
+    }
+    let mut point = key_values("ecdsa-sha2-nistp256");
+    point[1][0] = 2;
+    assert_eq!(check("ecdsa-sha2-nistp256", &point), BLOCKS, "compressed");
+    let other = key_values("ecdsa-sha2-nistp384");
+    assert_eq!(check("ecdsa-sha2-nistp256", &other), BLOCKS, "curve");
 }
 
 /// Velociraptor puts a colon between name and password, and splits at the first one.
@@ -832,7 +951,7 @@ fn secrets_never_in_debug_changes_or_problems() {
                     shown += &lines(a, b).join("\n");
                 }
                 assert!(!shown.contains(SECRET), "{}: {shown}", field.name);
-                assert!(!shown.contains("KEYBODY"), "{}", field.name);
+                assert!(!shown.contains(KEY_TEXT), "{}", field.name);
                 assert!(shown.contains(field.name));
             }
         }

@@ -83,21 +83,21 @@ impl AppState {
         }
     }
 
+    /// Also forgets a file that is still being read, which would bring a key back.
     pub fn remove_upload_file(&mut self, name: &str) {
         self.set_upload_arg(name, "");
         self.upload.file_error = None;
+        self.upload.reading = None;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use velorepack_core::catalog::Catalog;
-    use velorepack_core::test_support::{AMD64, fake_collector, sample};
+    use velorepack_core::test_support::{AMD64, fake_collector, private_key, sample};
 
     use super::super::tests::{app, now, opened};
     use super::*;
-
-    const SECRET: &str = "hunter2-secret";
 
     fn upload(app: &AppState) -> &Upload {
         now(app).upload.as_ref().expect("a custom query")
@@ -107,12 +107,7 @@ mod tests {
         app.set_destination(Some(Destination::Sftp));
         app.set_upload_arg("endpoint", "srv:22");
         app.set_upload_arg("user", "up");
-        app.set_upload_file("privatekey", Ok(key()));
-    }
-
-    fn key() -> String {
-        let kind = ["PRIVATE", "KEY"].join(" ");
-        format!("-----BEGIN {kind}-----\n{SECRET}\n-----END {kind}-----\n")
+        app.set_upload_file("privatekey", Ok(private_key()));
     }
 
     #[test]
@@ -171,16 +166,16 @@ mod tests {
         let error = Some(("privatekey", "Access is denied.".to_owned()));
         app.set_upload_file("privatekey", Err("Access is denied.".into()));
         assert_eq!(app.upload.file_error, error);
-        assert_eq!(upload(&app).value("privatekey"), key());
-        app.set_upload_file("privatekey", Ok(format!("\u{feff}{}", key())));
+        assert_eq!(upload(&app).value("privatekey"), private_key());
+        app.set_upload_file("privatekey", Ok(format!("\u{feff}{}", private_key())));
         assert_eq!(app.upload.file_error, None);
-        assert_eq!(upload(&app).value("privatekey"), key());
+        assert_eq!(upload(&app).value("privatekey"), private_key());
         app.remove_upload_file("privatekey");
         assert!(!app.can_save());
         // One that arrives after the destination was changed belongs nowhere.
         app.set_destination(Some(Destination::Azure));
         app.set_upload_file("privatekey", Err("late".into()));
-        app.set_upload_file("privatekey", Ok(key()));
+        app.set_upload_file("privatekey", Ok(private_key()));
         assert!(app.upload.file_error.is_none() && upload(&app).args.is_empty());
     }
 

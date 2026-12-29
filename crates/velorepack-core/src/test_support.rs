@@ -2,6 +2,8 @@
 
 use std::io::{Cursor, Write};
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use memchr::memmem;
 #[cfg(test)]
 use serde_json::Value;
@@ -38,6 +40,39 @@ pub(crate) fn upstream_triage() -> Value {
 pub fn sample() -> CollectorConfig {
     CollectorConfig::parse(include_bytes!("../tests/fixtures/sample_0745.json"))
         .unwrap_or_else(|e| panic!("fixture does not parse: {e}"))
+}
+
+/// Part of the text of every key from `private_key`, to find out where one shows up.
+pub const KEY_TEXT: &str = "hunter2SecretKey";
+
+/// `content` as a PEM file.
+pub fn pem(label: &str, content: &[u8]) -> String {
+    let text = BASE64_STANDARD.encode(content);
+    let lines: Vec<&str> = text
+        .as_bytes()
+        .chunks(64)
+        .map(|line| str::from_utf8(line).unwrap())
+        .collect();
+    format!(
+        "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+        lines.join("\n")
+    )
+}
+
+/// The binary form of a made-up private key. It has the frame of a real one, and nothing in it.
+pub fn private_key_der() -> Vec<u8> {
+    // A sequence that starts with a version. The last byte puts what follows on a base64 border.
+    let inner = [
+        &[2, 1, 0, 4][..],
+        &BASE64_STANDARD.decode(KEY_TEXT).unwrap(),
+    ]
+    .concat();
+    [&[0x30, inner.len() as u8][..], &inner].concat()
+}
+
+/// A made-up private key as a PEM file.
+pub fn private_key() -> String {
+    pem(&["PRIVATE", "KEY"].join(" "), &private_key_der())
 }
 
 pub(crate) fn with_zip(mut exe: Vec<u8>, name: &str, content: &[u8]) -> Vec<u8> {

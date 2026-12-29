@@ -1,9 +1,8 @@
 //! What the arguments of an upload must look like. Nothing is contacted to check them.
 
-use base64::Engine as _;
-use base64::prelude::BASE64_STANDARD;
 use serde_json::Value;
 
+use super::keys::{is_host_key, private_key_fault};
 use super::{Upload, UploadField};
 use crate::catalog::Destination;
 
@@ -125,75 +124,8 @@ fn is_share(value: &str) -> bool {
     path.split('\\').all(is_name) && host(server).is_some()
 }
 
-/// Whether it is `<key type> <base64>` and nothing else. Velociraptor compares the whole text
-/// with what the server sends, so any other form never matches.
-fn is_host_key(value: &str) -> bool {
-    const TYPES: [&str; 6] = [
-        "ssh-ed25519",
-        "ssh-rsa",
-        "ssh-dss",
-        "ecdsa-sha2-nistp256",
-        "ecdsa-sha2-nistp384",
-        "ecdsa-sha2-nistp521",
-    ];
-    let Some((kind, key)) = value.split_once(' ').filter(|(k, _)| TYPES.contains(k)) else {
-        return false;
-    };
-    // This refuses blanks, and base64 that Velociraptor would write differently.
-    let blob = BASE64_STANDARD.decode(key).ok();
-    let parts = blob.as_deref().and_then(key_parts);
-    parts.is_some_and(|parts| parts.len() > 1 && parts[0] == kind.as_bytes())
-}
-
-/// Splits a public key into its parts, each of which comes behind its length. `None` if it was
-/// cut off.
-fn key_parts(mut blob: &[u8]) -> Option<Vec<&[u8]>> {
-    let mut parts = Vec::new();
-    while !blob.is_empty() {
-        let (len, rest) = blob.split_first_chunk::<4>()?;
-        let (part, rest) = rest.split_at_checked(u32::from_be_bytes(*len) as usize)?;
-        parts.push(part);
-        blob = rest;
-    }
-    Some(parts)
-}
-
 fn is_service_account(value: &str) -> bool {
     let key: Option<Value> = serde_json::from_str(value).ok();
     let project = key.as_ref().and_then(|key| key.get("project_id")?.as_str());
     project.is_some_and(|project| !project.is_empty())
-}
-
-/// Velociraptor reads the first PEM block only and has no place for a passphrase.
-fn private_key_fault(pem: &str) -> Option<&'static str> {
-    const NOT_A_KEY: Option<&str> = Some(
-        "This is not a private key in PEM format. It starts with \"-----BEGIN\" and \
-         \"PRIVATE KEY-----\".",
-    );
-    const PASSPHRASE: Option<&str> = Some(
-        "This private key has a passphrase, which Velociraptor can't use. Choose a key without \
-         one.",
-    );
-    let block = pem.split_once("-----BEGIN ").and_then(|(_, rest)| {
-        let (kind, rest) = rest.split_once("-----")?;
-        let (body, _) = rest.split_once(&format!("-----END {kind}-----"))?;
-        Some((kind, body.trim())).filter(|(_, body)| !body.is_empty())
-    });
-    let Some((kind, body)) = block.filter(|(kind, _)| kind.ends_with("PRIVATE KEY")) else {
-        return NOT_A_KEY;
-    };
-    let is_encrypted =
-        kind.starts_with("ENCRYPTED") || body.contains("4,ENCRYPTED") || is_encrypted_openssh(body);
-    if is_encrypted { PASSPHRASE } else { None }
-}
-
-/// An OpenSSH key starts with a fixed word and then the name of its cipher, here in base64.
-fn is_encrypted_openssh(body: &str) -> bool {
-    /// `openssh-key-v1` and a zero byte.
-    const START: &str = "b3BlbnNzaC1rZXktdjEA";
-    /// The cipher `none` with its length ahead, and the first byte of what follows.
-    const NO_CIPHER: &str = "AAAABG5vbmUA";
-    let body: String = body.split_whitespace().collect();
-    body.strip_prefix(START)
-        .is_some_and(|rest| !rest.starts_with(NO_CIPHER))
 }
