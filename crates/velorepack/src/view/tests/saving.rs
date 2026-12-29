@@ -740,6 +740,22 @@ fn base_missing_shows_setup(cx: &mut TestAppContext) {
     assert_eq!(world.set(|parts| parts.downloads), 0);
 }
 
+/// The smallest window that the app allows, with a long reason on top.
+#[gpui_kit::test]
+fn the_way_out_of_the_setup_is_in_view_in_a_small_window(cx: &mut TestAppContext) {
+    let world = World::with(Stored::Tampered);
+    let mut ui = Ui::showing(cx, 600., AppState::new(Arc::new(world.clone())));
+    ui.app.update(ui.cx, |app, cx| app.check_base(cx));
+    ui.settle();
+    for id in ["base-back", "base-check"] {
+        let bottom = ui.frame(|window, _| window.find(id).bounds().bottom());
+        assert!(bottom <= px(600.), "{id} ends at {bottom:?}");
+    }
+    assert!(ui.there("base-reason"));
+    ui.click("base-back");
+    assert!(ui.there("open"));
+}
+
 #[gpui_kit::test]
 fn a_present_base_is_not_asked_for(cx: &mut TestAppContext) {
     let mut ui = Ui::started(cx, &World::with(Stored::Good));

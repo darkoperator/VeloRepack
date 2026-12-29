@@ -83,30 +83,43 @@ impl AppState {
             )
             .child(download)
             .child(import)
-            .child(muted(words.accepted, cx))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(Button::new("base-back").label(back).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.leave_base_setup();
-                            cx.notify();
-                        },
-                    )))
-                    .when(checkable, |this| {
-                        this.child(
-                            Button::new("base-check")
-                                .label("Check again")
-                                .disabled(locked)
-                                .on_click(cx.listener(|this, _, _, cx| this.check_base(cx))),
-                        )
-                    }),
-            );
+            .child(muted(words.accepted, cx));
+        let buttons =
+            h_flex()
+                .w_full()
+                .max_w(px(640.))
+                .mx_auto()
+                .gap_2()
+                .child(Button::new("base-back").label(back).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.leave_base_setup();
+                        cx.notify();
+                    },
+                )))
+                .when(checkable, |this| {
+                    this.child(
+                        Button::new("base-check")
+                            .label("Check again")
+                            .disabled(locked)
+                            .on_click(cx.listener(|this, _, _, cx| this.check_base(cx))),
+                    )
+                });
         v_flex()
             .size_full()
-            .p_6()
-            .child(content)
-            .overflow_y_scrollbar()
+            .py_6()
+            .gap_5()
+            // If the window is too small, only this part scrolls, so that the buttons below it stay
+            // in view.
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_h_0()
+                    .flex_initial()
+                    .px_6()
+                    .child(content)
+                    .overflow_y_scrollbar(),
+            )
+            .child(div().w_full().flex_none().px_6().child(buttons))
             .into_any_element()
     }
 
