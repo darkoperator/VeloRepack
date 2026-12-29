@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::error::Error as StdError;
 use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::Value;
@@ -26,6 +26,8 @@ const USAGE: &str = r"Usage: convert <in.exe> <out.exe> [options]
   --temp <folder>      temp folder on the target
   --output <folder>    folder on the target for the results
   --password-stdin     protect the zip with the first line piped into standard input
+  --certificate <file> protect the zip with this certificate instead (PEM, RSA key of at least
+                       2048 bits). Only its private key opens the zip
   --upload <type>      send the zip to zip (stay local), s3, gcs, azure, smb, sftp or webdav.
                        Pipe the arguments into standard input as a JSON object, after the
                        password line if there is one. They replace the collector's own.
@@ -63,6 +65,7 @@ struct Options {
     iis: bool,
     untick: Vec<String>,
     output_folder: Option<String>,
+    certificate: Option<PathBuf>,
     ack_all: bool,
 }
 
@@ -107,6 +110,7 @@ fn parse(
             "--base" => base = Some(value()?),
             "--extra-path" => options.extra_paths.push(text()?),
             "--temp" => options.temp = Some(text()?),
+            "--certificate" => options.certificate = Some(value()?.into()),
             "--output" => options.output_folder = Some(text()?),
             "--untick" => options.untick.push(text()?),
             "--drives" => {
@@ -140,6 +144,9 @@ fn parse(
             "--extra-path and --untick {} contradict each other.",
             extra_paths_name()
         ));
+    }
+    if options.password_stdin && options.certificate.is_some() {
+        return Err("--password-stdin and --certificate contradict each other.".into());
     }
     options.input = input;
     options.output = output;
@@ -199,6 +206,9 @@ fn convert(
         .map_err(|e| format!("Can't open {}: {e}", options.input.display()))?;
     let before = Settings::read(&opened.config, cat);
     let mut settings = edited(&before, options, password, cat)?;
+    if let Some(file) = &options.certificate {
+        settings.protection = read_certificate(file)?;
+    }
     if let Some((destination, args)) = upload {
         settings.set_destination(&before, Some(destination));
         for field in upload_fields(destination) {
@@ -211,9 +221,14 @@ fn convert(
     for note in &opened.notes {
         writeln!(out, "Note ({:?}): {}", note.severity, note.text)?;
     }
-    // Blocking problems are left to `save`, which names the setting.
-    for problem in settings.validate(&before).iter().filter(|p| !p.blocking) {
-        writeln!(out, "Warning: {}", problem.text)?;
+    // `save` refuses the blocking ones.
+    for problem in settings.validate(&before) {
+        let kind = if problem.blocking {
+            "Problem"
+        } else {
+            "Warning"
+        };
+        writeln!(out, "{kind}: {}", problem.text)?;
     }
     if options.iis && settings.triage.is_some() {
         let target = match before.iis() {
@@ -329,6 +344,13 @@ fn edited(
     Ok(settings)
 }
 
+/// Whether it is a certificate that Velociraptor can use is checked with the other settings.
+fn read_certificate(file: &Path) -> Result<Protection, String> {
+    let pem = std::fs::read_to_string(file)
+        .map_err(|e| format!("Can't read the certificate {}: {e}", file.display()))?;
+    Ok(Protection::certificate(&pem))
+}
+
 /// The artifact that collects the extra paths.
 fn extra_paths_name() -> String {
     let definition = extra_paths_definition();
@@ -411,13 +433,17 @@ fn failure(error: &(dyn StdError + 'static), out: &mut dyn Write) -> u8 {
 mod tests {
     use std::fs;
     use std::io::Read;
-    use std::path::Path;
 
     use velorepack_core::config::CollectorConfig;
     use velorepack_core::settings::IisState;
     use velorepack_core::upgrade::upgrade;
 
     use super::*;
+
+    #[allow(dead_code)]
+    #[path = "../../src/test_support/certificates.rs"]
+    mod certificates;
+    use certificates::{EC_CERTIFICATE, RSA_CERTIFICATE};
 
     const EXTRA: &str = "Custom.VeloRepack.ExtraPaths";
 
@@ -480,10 +506,38 @@ mod tests {
             drives: Some(vec!["C:".into(), "D:".into(), "E:".into()]),
             iis: true,
             untick: vec!["One".into(), "Two".into()],
+            certificate: None,
             output_folder: Some(r"D:\Out".into()),
             ack_all: true,
         };
         assert_eq!(options, Ok(expected));
+    }
+
+    #[test]
+    fn the_certificate_replaces_a_password() {
+        let options = parsed(&["a", "b", "--base", "x", "--certificate", "zip.pem"]).unwrap();
+        assert_eq!(options.certificate, Some(PathBuf::from("zip.pem")));
+        let both = [
+            "a",
+            "b",
+            "--base",
+            "x",
+            "--certificate",
+            "c",
+            "--password-stdin",
+        ];
+        assert!(parsed(&both).unwrap_err().contains("--certificate"));
+    }
+
+    #[test]
+    fn a_certificate_is_read_from_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("zip.pem");
+        fs::write(&file, "\u{feff}text").unwrap();
+        let expected = Protection::Certificate("text".into());
+        assert!(read_certificate(&file) == Ok(expected));
+        let missing = read_certificate(&dir.path().join("none.pem")).unwrap_err();
+        assert!(missing.contains("none.pem"), "{missing}");
     }
 
     #[test]
@@ -727,6 +781,29 @@ mod tests {
         assert!(config.definition(EXTRA).is_none());
         assert!(!config.artifacts().iter().any(|a| a == EXTRA));
         assert!(!config.artifact_args().contains_key(EXTRA));
+    }
+
+    #[test]
+    #[ignore = "needs VELOREPACK_BASE_EXE and VELOREPACK_SAMPLE"]
+    fn real_certificate_is_stored_and_a_bad_one_refused() {
+        let sample = std::env::var_os("VELOREPACK_SAMPLE").expect("VELOREPACK_SAMPLE");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("zip.pem");
+        let option = ["--certificate", file.to_str().unwrap()];
+        fs::write(&file, format!("\u{feff}{RSA_CERTIFICATE}")).unwrap();
+        let (_, settings) = converted(&sample, &dir.path().join("good.exe"), &option);
+        assert!(settings.protection == Protection::Certificate(RSA_CERTIFICATE.into()));
+
+        fs::write(&file, EC_CERTIFICATE).unwrap();
+        let bad = dir.path().join("bad.exe");
+        let mut line = vec![sample, bad.clone().into()];
+        line.extend(args(&option));
+        let mut out = Vec::new();
+        let base = std::env::var_os("VELOREPACK_BASE_EXE");
+        assert_eq!(run(line, base, None, &mut out), 1);
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("no RSA key"), "{out}");
+        assert!(!bad.exists());
     }
 
     /// Piped input that puts a file at `dest` when it is read, which is after `convert` has
