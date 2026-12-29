@@ -1,6 +1,7 @@
 //! The dialog over the window: what a save will do, how it went, unsaved changes, and the licence.
 
 use std::mem::{Discriminant, discriminant};
+use std::path::PathBuf;
 
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -115,9 +116,9 @@ impl AppState {
                     }),
                 buttons().child(close_button("Close", cx).primary()),
             ),
-            Dialog::About(error) => (
+            Dialog::About(shown) => (
                 "About VeloRepack",
-                about_body(error.as_deref(), cx),
+                about_body(shown.as_ref(), cx),
                 about_buttons(cx),
             ),
             Dialog::Unsaved(next) => {
@@ -411,14 +412,20 @@ fn saved_buttons(saved: &Saved, cx: &mut Context<AppState>) -> Div {
         .child(close_button("Done", cx).primary())
 }
 
-fn about_body(error: Option<&str>, cx: &App) -> Div {
+fn about_body(shown: Option<&Result<PathBuf, String>>, cx: &App) -> Div {
     let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
     v_flex()
         .gap_3()
         .child(text("about-version", version.into()))
         .child(text("about-licence", LICENCE.into()).text_sm())
         .child(text("about-others", OTHERS.into()).text_sm())
-        .children(error.map(|error| message("about-error", Tone::Error, error.to_owned(), cx)))
+        .children(shown.map(|shown| {
+            let (tone, text) = match shown {
+                Ok(path) => (Tone::Info, format!("The text is in {}.", path.display())),
+                Err(error) => (Tone::Error, format!("The text can't be shown: {error}")),
+            };
+            message("about-text", tone, text, cx)
+        }))
 }
 
 fn about_buttons(cx: &mut Context<AppState>) -> Div {

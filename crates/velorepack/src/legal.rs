@@ -54,6 +54,8 @@ mod tests {
             "Copyright (c) 2023 Eric Zimmerman",
             "Lucide Icons and Contributors",
             "The Rust Project Developers",
+            "Copyright (c) 1999-2019, Arm Limited.",
+            "Author: Felix Bilstein",
             "Mozilla Public License Version 2.0",
             "\n  gpui-kit ",
         ] {

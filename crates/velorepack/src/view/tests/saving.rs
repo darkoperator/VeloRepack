@@ -302,6 +302,7 @@ fn about_shows_the_licence_texts(cx: &mut TestAppContext) {
         assert!(ui.words("about-others").contains("Rapid7"));
         ui.click("about-show-licence");
         assert_eq!(ui.cx.opened_path(), Some("LICENSE.txt".into()));
+        assert_eq!(ui.words("about-text"), "The text is in LICENSE.txt.");
         ui.click("about-show-others");
         assert_eq!(ui.cx.opened_path(), Some("THIRD-PARTY-NOTICES.txt".into()));
         ui.click("dialog-close");
@@ -312,9 +313,9 @@ fn about_shows_the_licence_texts(cx: &mut TestAppContext) {
     world.set(|parts| parts.error = Some(Error::NoAppData));
     ui.click("about-show-licence");
     let error = format!("The text can't be shown: {}", Error::NoAppData);
-    assert_eq!(ui.words("about-error"), error);
+    assert_eq!(ui.words("about-text"), error);
     ui.click("about-show-licence");
-    assert!(!ui.there("about-error"));
+    assert_eq!(ui.words("about-text"), "The text is in LICENSE.txt.");
     ui.frame(|window, cx| window.press("escape", cx));
     assert!(!ui.there("dialog"));
 }

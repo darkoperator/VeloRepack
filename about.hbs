@@ -15,11 +15,22 @@ Copyright (C) 2019-2025 Rapid7 Inc.
 GNU Affero General Public License, version 3 or later. The text is in LICENSE.
 
 VeloRepack contains names, descriptions and parameters of Velociraptor's artifacts, and the
-queries of its collector, taken from releases 0.74 to 0.77.6 and rearranged as JSON. Some
-descriptions quote material of others and name its source and licence there.
+queries of its collector, taken from releases 0.74 to 0.77.6 and rearranged as JSON.
 
 VeloRepack does not contain the Velociraptor exe. It is downloaded or imported by the user, and
 every collector that VeloRepack saves is a copy of it with other settings.
+
+================================================================================
+Yara rules win_cobalt_strike_auto
+================================================================================
+
+https://malpedia.caad.fkie.fraunhofer.de/details/win.cobalt_strike
+Author: Felix Bilstein - yara-signator at cocacoding dot com
+Creative Commons Attribution-ShareAlike 4.0 International:
+https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+Velociraptor has them as the default rules of Windows.Detection.Yara.PhysicalMemory and
+Windows.Detection.Yara.Process. VeloRepack takes them from there unchanged.
 
 ================================================================================
 Windows.Triage.Targets
@@ -138,6 +149,37 @@ Apache License 2.0, with the text below. Its Unicode tables are Copyright 1991-2
 under the Unicode License v3, also below. Parts of compiler-builtins come from LLVM, Copyright
 2003-2019 University of Illinois at Urbana-Champaign, under the Apache License 2.0 with LLVM
 exceptions.
+
+================================================================================
+Microsoft Visual C++ runtime and Universal C Runtime
+================================================================================
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+Linked into the exe under the licence terms of Microsoft Visual Studio. They come with the
+compiler and are not under the licence of VeloRepack. They contain Arm's optimized-routines
+20.05 (https://github.com/ARM-software/optimized-routines):
+
+MIT License
+
+Copyright (c) 1999-2019, Arm Limited.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ================================================================================
 Rust crates

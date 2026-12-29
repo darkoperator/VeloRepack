@@ -36,8 +36,8 @@ pub enum Dialog {
     Failed(String),
     /// Whether to give up unsaved changes.
     Unsaved(Next),
-    /// The app and its licence, and why a text can't be shown.
-    About(Option<String>),
+    /// The app and its licence, and where the text is that was asked for, or why it isn't there.
+    About(Option<Result<PathBuf, String>>),
 }
 
 pub struct Replace {
@@ -397,15 +397,12 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let written = write.await;
             let _ = this.update(cx, |app, cx| {
-                let error = match written {
-                    Ok(path) => {
-                        cx.open_with_system(&path);
-                        None
-                    }
-                    Err(error) => Some(format!("The text can't be shown: {error}")),
-                };
+                if let Ok(path) = &written {
+                    // Nothing tells whether that works, so the dialog says where the file is.
+                    cx.open_with_system(path);
+                }
                 if let Some(Dialog::About(shown)) = &mut app.dialog {
-                    *shown = error;
+                    *shown = Some(written.map_err(|error| error.to_string()));
                 }
                 cx.notify();
             });
