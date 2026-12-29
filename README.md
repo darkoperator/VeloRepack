@@ -5,7 +5,8 @@ saves a new collector onto the official Velociraptor v0.77.6 exe (64-bit Windows
 it is never run and never changed.
 
 The app runs on 64-bit Windows and on Macs with Apple silicon (macOS 12 or newer). On both it handles collectors for
-Windows only. **The macOS app has not been tried on a Mac yet**: so far it has only been checked by the compiler.
+Windows only. The macOS app was tested on a Mac with macOS 26 on 2026-12-29. **A collector saved on a Mac has not been
+run on Windows yet**: so far only its settings and its program part have been checked.
 
 **A collector starts collecting as soon as it is run.** Never run one, old or new, on a computer where you don't want
 a collection. Read the [warnings](#warnings) before you use a saved collector in a case.
@@ -171,6 +172,8 @@ where it did, every file inside passed 7-Zip's own check.
   do. Only the edits are lost, never the opened collector.
 - A new collector can be read only by you, as it can hold passwords. Disks with exFAT or FAT, such as most USB sticks,
   and many network shares can't do that: whoever can use the disk can read the collector.
+- The window for choosing a file is a separate one. If you click VeloRepack's own window meanwhile, it can end up behind
+  that and the buttons stay grey. Move VeloRepack's window aside to find it.
 - macOS doesn't tell whether another program is using the file that you replace. The app only notices if it changes.
 - On a disk that can't rename without replacing, such as some network shares, a file that another program creates under
   the same name in the instant of saving could be lost.
