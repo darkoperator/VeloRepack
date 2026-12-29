@@ -175,17 +175,7 @@ pub fn changes(
             add(label, from_to(old, new));
         }
     }
-    for (label, old, new) in [
-        ("Compression level", was.level, now.level),
-        ("Concurrency", was.concurrency, now.concurrency),
-        ("CPU limit", was.cpu_limit, now.cpu_limit),
-        (
-            "Progress timeout",
-            was.progress_timeout,
-            now.progress_timeout,
-        ),
-        ("Overall timeout", was.timeout, now.timeout),
-    ] {
+    for ((label, old), (_, new)) in was.numbers().into_iter().zip(now.numbers()) {
         if old != new {
             add(label, from_to(&old.to_string(), &new.to_string()));
         }
@@ -331,7 +321,7 @@ mod tests {
             s.extra_paths = vec![r"D:\a.txt".into()];
             s.artifacts.retain(|a| a != "Windows.System.Pslist");
             arg(s, "Windows.System.DLLs", "DllRegex", "x");
-            s.limits.level = 5;
+            s.limits.level = 5.into();
             s.limits.prompt = true;
         });
         let found = details(&before, &after);

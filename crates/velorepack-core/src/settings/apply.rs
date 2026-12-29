@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use super::read::definition_default;
 use super::validate::{certificate_blocks, has_private_key};
 use super::{
-    FilePolicy, HELD, HIGH_LEVEL, Limits, Protection, SCHEME, SCHEME_ARGS, Settings, Triage,
+    FilePolicy, HELD, HIGH_LEVEL, Limit, Limits, Protection, SCHEME, SCHEME_ARGS, Settings, Triage,
     list_text, normalise_extra_path, string_list,
 };
 use crate::catalog::{Catalog, EXTRA_PATHS_NAME as EXTRA, TRIAGE, extra_paths_definition};
@@ -170,24 +170,31 @@ impl Settings {
             json!(old.filename_template),
         );
         set("Format", json!(new.format), json!(old.format));
-        set("Level", json!(new.level), json!(old.level));
+        set("Level", number(&new.level), number(&old.level));
         set(
             "Concurrency",
-            json!(new.concurrency),
-            json!(old.concurrency),
+            number(&new.concurrency),
+            number(&old.concurrency),
         );
-        set("CpuLimit", json!(new.cpu_limit), json!(old.cpu_limit));
+        set("CpuLimit", number(&new.cpu_limit), number(&old.cpu_limit));
         set(
             "ProgressTimeout",
-            json!(new.progress_timeout),
-            json!(old.progress_timeout),
+            number(&new.progress_timeout),
+            number(&old.progress_timeout),
         );
-        set("Timeout", json!(new.timeout), json!(old.timeout));
+        set("Timeout", number(&new.timeout), number(&old.timeout));
         set(
             "DeleteOnExit",
             json!(new.delete_on_exit),
             json!(old.delete_on_exit),
         );
+    }
+}
+
+fn number(limit: &Limit) -> Value {
+    match limit {
+        Limit::Number(number) => json!(number),
+        Limit::Other(text) => json!(text),
     }
 }
 
@@ -370,11 +377,11 @@ mod tests {
             s.limits = Limits {
                 filename_template: "x-%FQDN%".into(),
                 format: "jsonl".into(),
-                level: 5,
-                concurrency: 2,
-                cpu_limit: 50,
-                progress_timeout: 60,
-                timeout: 3600,
+                level: 5.into(),
+                concurrency: 2.into(),
+                cpu_limit: 50.into(),
+                progress_timeout: 60.into(),
+                timeout: 3600.into(),
                 delete_on_exit: true,
                 ..s.limits.clone()
             };

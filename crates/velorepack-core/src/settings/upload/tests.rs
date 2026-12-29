@@ -100,7 +100,7 @@ fn complete(destination: Destination) -> Vec<(&'static str, String)> {
         Destination::Azure => &[("sas_url", "https://a.example.com/c?sig=hunter2-secret")],
         Destination::Smb => &[
             ("server_address", r"\\srv\share"),
-            ("username", r"DOM\up"),
+            ("username", "up"),
             ("password", SECRET),
         ],
         Destination::Sftp => &[
@@ -120,7 +120,7 @@ fn complete(destination: Destination) -> Vec<(&'static str, String)> {
     let value = |name: &str, value: &str| match name {
         "GCSKey" => gcs_key(),
         "privatekey" => private_key(),
-        "hostkey" => host_key("ssh-ed25519"),
+        "hostkey" => host_key("ecdsa-sha2-nistp256"),
         _ => value.to_owned(),
     };
     all.iter().map(|(n, v)| (*n, value(n, v))).collect()
@@ -892,6 +892,38 @@ fn empty_hostkey_warns() {
 }
 
 /// Velociraptor compares the whole text, so anything else than `<type> <base64>` never matches.
+/// Velociraptor asks for a server's ECDSA key before any other.
+fn expected_of(kind: &str) -> &'static [bool] {
+    if kind.starts_with("ecdsa") {
+        FINE
+    } else {
+        WARNS
+    }
+}
+
+#[test]
+fn a_host_key_that_velociraptor_ranks_below_others_warns() {
+    let text = |kind: &str| {
+        let mut args = complete(Destination::Sftp);
+        args.retain(|(name, _)| *name != "hostkey");
+        args.push(("hostkey", host_key(kind)));
+        let (before, s) = switched(Destination::Sftp, &args);
+        found(&s, &before, Field::Upload("hostkey"))
+    };
+    for kind in ["ssh-ed25519", "ssh-rsa"] {
+        let found = text(kind);
+        assert!(
+            matches!(&found[..], [(false, text)] if text.contains("If the server has an ECDSA key")),
+            "{found:?}"
+        );
+    }
+    let found = text("ssh-dss");
+    assert!(
+        matches!(&found[..], [(false, text)] if text.contains("always fails")),
+        "{found:?}"
+    );
+}
+
 #[test]
 fn hostkey_forms() {
     let check = |value: &str| with_value(Destination::Sftp, "hostkey", value);
@@ -903,7 +935,7 @@ fn hostkey_forms() {
         "ecdsa-sha2-nistp384",
         "ecdsa-sha2-nistp521",
     ] {
-        assert_eq!(check(&host_key(kind)), FINE, "{kind}");
+        assert_eq!(check(&host_key(kind)), expected_of(kind), "{kind}");
     }
     let key = host_key("ssh-ed25519");
     let base64 = key.split_once(' ').unwrap().1;
@@ -958,7 +990,7 @@ fn hostkey_structure() {
         "ecdsa-sha2-nistp521",
     ] {
         let good = key_values(kind);
-        assert_eq!(check(kind, &good), FINE, "{kind}");
+        assert_eq!(check(kind, &good), expected_of(kind), "{kind}");
         let more = [&good[..], &[vec![7; 32]]].concat();
         assert_eq!(check(kind, &more), BLOCKS, "{kind}: a field more");
         assert_eq!(check(kind, &good[1..]), BLOCKS, "{kind}: a field less");
@@ -998,7 +1030,7 @@ fn hostkey_structure() {
 #[test]
 fn an_smb_user_name_has_no_colon() {
     let check = |value: &str| with_value(Destination::Smb, "username", value);
-    for value in ["up", r"DOM\up", "up@example.com"] {
+    for value in ["up", "up@example.com"] {
         assert_eq!(check(value), FINE, "{value}");
     }
     for value in ["a:b", ":up", "up:"] {
@@ -1007,6 +1039,45 @@ fn an_smb_user_name_has_no_colon() {
     // Only SMB joins them.
     let sftp = with_value(Destination::Sftp, "user", "a:b");
     assert_eq!(sftp, FINE);
+}
+
+/// Velociraptor passes it on whole, and Windows then looks for an account of that name.
+#[test]
+fn an_smb_user_name_has_no_domain_before_it() {
+    let check = |value: &str| with_value(Destination::Smb, "username", value);
+    for value in [r"DOM\up", r"DOM\", r"\up", r".\DOM\up", r"..\up"] {
+        assert_eq!(check(value), BLOCKS, "{value}");
+    }
+    // It stands for the computer that the collector runs on.
+    assert_eq!(check(r".\up"), WARNS);
+
+    let args = json!({"server_address": r"\\srv\share", "username": r"DOM\up", "password": "x"});
+    let s = read(&collector(Destination::Smb, args_text(args)));
+    let found = found(&s, &s, Field::Upload("username"));
+    assert!(matches!(&found[..], [(false, _)]), "{found:?}");
+
+    let sftp = with_value(Destination::Sftp, "user", r"DOM\up");
+    assert_eq!(sftp, FINE);
+}
+
+#[test]
+fn an_upload_name_without_host_or_time_warns() {
+    let check = |destination, template: &str| {
+        let (before, mut s) = switched(destination, &complete(destination));
+        s.limits.filename_template = template.into();
+        found(&s, &before, Field::Limits)
+    };
+    for template in ["Collection", "Case-%USERNAME%", "FQDN", "%FQDN"] {
+        let found = check(Destination::Smb, template);
+        assert!(
+            matches!(&found[..], [(false, text)] if text.contains("%FQDN%")),
+            "{template}: {found:?}"
+        );
+        assert_eq!(check(Destination::Zip, template), [], "{template}");
+    }
+    for template in ["x-%fqdn%", "%Hostname%", "%TIMESTAMP%-x", "%COMPUTERNAME%"] {
+        assert_eq!(check(Destination::Smb, template), [], "{template}");
+    }
 }
 
 #[test]
@@ -1032,7 +1103,10 @@ fn changes_name_the_destination_and_each_field() {
             "Upload: User name: set to up",
             "Upload: Private key: set",
             "Upload: Folder: set to /in",
-            &format!("Upload: Host key: set to {}", host_key("ssh-ed25519")),
+            &format!(
+                "Upload: Host key: set to {}",
+                host_key("ecdsa-sha2-nistp256")
+            ),
         ]
     );
     assert_eq!(

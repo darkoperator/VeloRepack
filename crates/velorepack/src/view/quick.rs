@@ -420,26 +420,28 @@ impl AppState {
             IisState::IncludedBy(target) => Some(format!("Included by {target}")),
             IisState::On | IisState::Off => None,
         };
-        row("IIS logs").child(
-            h_flex()
-                .min_h(px(32.))
-                .gap_4()
-                .child(
-                    Checkbox::new("iis")
-                        .label("Standard locations")
-                        .checked(state != IisState::Off)
-                        .disabled(locked || included.is_some())
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_iis(*on);
-                            cx.notify();
-                        })),
-                )
-                .children(included.map(|by| {
-                    text("iis-included", by.into())
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                })),
-        )
+        row("IIS logs")
+            .child(
+                h_flex()
+                    .min_h(px(32.))
+                    .gap_4()
+                    .child(
+                        Checkbox::new("iis")
+                            .label("Standard locations")
+                            .checked(state != IisState::Off)
+                            .disabled(locked || included.is_some())
+                            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                                this.set_iis(*on);
+                                cx.notify();
+                            })),
+                    )
+                    .children(included.map(|by| {
+                        text("iis-included", by.into())
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                    })),
+            )
+            .children(problems(doc, |f| f == Field::Iis, cx))
     }
 
     fn extra_paths_row(&self, doc: &Doc, form: &Form, locked: bool, cx: &mut Context<Self>) -> Row {

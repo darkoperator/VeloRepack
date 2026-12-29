@@ -351,12 +351,14 @@ impl AppState {
 
     /// Takes over the content of a certificate file, or why it can't be read.
     pub fn set_certificate(&mut self, file: String, content: Result<String, String>) {
-        let Some(Protection::Certificate(pem)) = self.edit().map(|now| &mut now.protection) else {
+        let Some(protection @ Protection::Certificate(_)) =
+            self.edit().map(|now| &mut now.protection)
+        else {
             return;
         };
         match content {
             Ok(content) => {
-                *pem = content;
+                *protection = Protection::certificate(&content);
                 self.quick.certificate_file = Some(file);
                 self.quick.certificate_error = None;
             }
@@ -506,7 +508,9 @@ fn is_online_only(attributes: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use velorepack_core::settings::IisState;
-    use velorepack_core::test_support::{AMD64, fake_collector, sample, with_bundled_tool};
+    use velorepack_core::test_support::{
+        AMD64, RSA_CERTIFICATE, fake_collector, sample, with_bundled_tool,
+    };
     use velorepack_core::upgrade::open_bytes;
 
     use super::*;
@@ -672,7 +676,6 @@ mod tests {
 
     #[test]
     fn a_certificate_is_checked() {
-        const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
         let mut app = app();
         app.set_protection(ProtectionKind::Certificate);
         app.set_certificate("a.pem".into(), Err("Access is denied.".into()));
@@ -680,7 +683,7 @@ mod tests {
             app.quick.certificate_error.as_deref(),
             Some("Access is denied.")
         );
-        app.set_certificate("a.pem".into(), Ok(PEM.into()));
+        app.set_certificate("a.pem".into(), Ok(RSA_CERTIFICATE.into()));
         assert_eq!(app.quick.certificate_error, None);
         assert_eq!(app.quick.certificate_file.as_deref(), Some("a.pem"));
         assert!(app.can_save());

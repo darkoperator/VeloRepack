@@ -19,6 +19,11 @@ const WARNING: &str = "Anyone holding this collector can recover these credentia
 const DELETES: &str = "The collector deletes the zip even if the upload fails.";
 const DELETES_ALL: &str = "With a local zip this deletes the only copy of the results.";
 
+const PLAIN_NAME: &str = "Enter only the name. It means an account of the server, or of the domain \
+                          that the server belongs to.";
+const HANGS: &str = "If an upload to the share fails, the collector never ends by itself. The zip on \
+                     the target is complete by then, so you can stop the collector.";
+
 fn id(field: &str) -> SharedString {
     SharedString::from(format!("upload:{field}"))
 }
@@ -270,15 +275,22 @@ fn forms_that_velociraptor_needs_are_said_beside_the_field(cx: &mut TestAppConte
     let mut ui = Ui::tall(cx, (0, 74, 5));
     ui.upload_to(Destination::Smb);
     assert!(ui.shows("A folder below the share must already exist."));
+    assert!(ui.shows(PLAIN_NAME) && ui.shows(HANGS));
     ui.type_into(id("server_address"), r"\\srv:445\share\in\new");
     ui.type_into(id("username"), "up");
     ui.type_into(id("password"), SECRET);
     assert!(ui.can_save());
     ui.type_into(id("username"), ":");
     assert!(!ui.can_save());
+    ui.retype(id("username"), r"DOM\up");
+    assert!(!ui.can_save());
 
     ui.upload_to(Destination::Sftp);
-    assert!(ui.shows("The key type and the key, with one space between them and nothing else."));
+    assert!(!ui.shows(HANGS));
+    assert!(ui.shows(
+        "The key type and the key, with one space between them and nothing else. Use the \
+         server's ECDSA key if it has one."
+    ));
     ui.state(|app| app.set_upload_file("privatekey", Ok(private_key())));
     ui.type_into(id("endpoint"), "srv:22");
     ui.type_into(id("user"), "up");

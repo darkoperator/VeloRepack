@@ -1,5 +1,7 @@
 //! Collectors in miniature for tests, here and in crates that enable `test-support`.
 
+mod certificates;
+
 use std::io::{Cursor, Write};
 
 use base64::Engine as _;
@@ -15,6 +17,8 @@ use crate::container::compress;
 use crate::save::{SaveRequest, Saved, Verifier};
 
 type Version = (u16, u16, u16);
+
+pub use certificates::*;
 
 /// The PE machine number of a 64-bit collector.
 pub const AMD64: u16 = 0x8664;

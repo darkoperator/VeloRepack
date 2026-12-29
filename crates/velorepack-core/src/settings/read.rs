@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::upload::read_upload;
 use super::{
-    FilePolicy, HELD, HIGH_LEVEL, Limits, Protection, SCHEME, SCHEME_ARGS, Settings, Triage,
+    FilePolicy, HELD, HIGH_LEVEL, Limit, Limits, Protection, SCHEME, SCHEME_ARGS, Settings, Triage,
     string_list,
 };
 use crate::catalog::{Catalog, EXTRA_PATHS_NAME as EXTRA, TRIAGE};
@@ -17,7 +17,13 @@ impl Settings {
         let argv = c.argv();
         let (temp_folder, flags) = split_argv(&argv);
         let has = |flag: &str| flags.contains(&flag);
-        let number = |name| c.param_text(name).trim().parse().unwrap_or(0);
+        let number = |name| {
+            let stored = c.param_text(name);
+            match stored.trim() {
+                "" => Limit::Number(0),
+                text => text.parse().map_or(Limit::Other(stored), Limit::Number),
+            }
+        };
         let all_args = c.artifact_args();
         // The base collects every artifact that `Parameters` names, listed or not.
         let mut artifacts = c.artifacts();

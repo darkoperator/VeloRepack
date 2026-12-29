@@ -17,7 +17,7 @@ use super::{Field, Protection, Settings};
 use crate::catalog::{Catalog, Destination};
 use crate::config::{COLLECTOR, CollectorConfig};
 use crate::upgrade::{known_destination, standard_collector};
-use forms::{fault, half_credentials, is_unencrypted};
+use forms::{caution, fault, half_credentials, is_unencrypted};
 
 pub use forms::is_private;
 
@@ -286,6 +286,17 @@ pub(super) fn check(now: &Settings, before: &Settings, add: &mut impl FnMut(Fiel
         );
     }
 
+    let template = now.limits.filename_template.to_ascii_lowercase();
+    let sets_apart = ["%fqdn%", "%hostname%", "%computername%", "%timestamp%"];
+    if !template.is_empty() && !sets_apart.iter().any(|name| template.contains(name)) {
+        add(
+            Field::Limits,
+            false,
+            "Every upload gets the same name, so one can replace another. Put %FQDN% or \
+             %TIMESTAMP% in the file name.",
+        );
+    }
+
     let original = original(now, before);
     let is_edited =
         |name: &str| original.is_none_or(|args| args.get(name) != upload.args.get(name));
@@ -320,6 +331,8 @@ pub(super) fn check(now: &Settings, before: &Settings, add: &mut impl FnMut(Fiel
                 "With http, others on the network can read the upload and its credentials. Use \
                  https if you can.",
             );
+        } else if let Some(text) = caution(destination, field, value) {
+            add(here, false, text);
         }
         if field.boolean && value == "true" {
             add(

@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::keys::{is_host_key, private_key_fault};
+use super::keys::{host_key_caution, is_host_key, private_key_fault};
 use super::{Upload, UploadField};
 use crate::catalog::Destination;
 
@@ -29,11 +29,18 @@ pub(super) fn fault(
         (_, "server_address") => (!is_share(value))
             .then_some(r"Enter the share as \\server\share or \\server\share\folder."),
         // It joins user name and password with a colon and splits them at the first one.
+        (Destination::Smb, "username") if value.contains(':') => {
+            Some("Velociraptor can't log in with a user name that contains a colon.")
+        }
         (Destination::Smb, "username") => value
-            .contains(':')
-            .then_some("Velociraptor can't log in with a user name that contains a colon."),
+            .strip_prefix(OWN_COMPUTER)
+            .unwrap_or(value)
+            .contains('\\')
+            .then_some(
+                r"Velociraptor can't log in with DOMAIN\user, because Windows takes all of it for the name of the account. Enter only the user name.",
+            ),
         (_, "hostkey") => (!is_host_key(value)).then_some(
-            "Enter only the key type and the whole key, such as \"ssh-ed25519 AAAA…\". Remove any host \
+            "Enter only the key type and the whole key, such as \"ecdsa-sha2-nistp256 AAAA…\". Remove any host \
              name before them and any comment after them. A fingerprint doesn't work.",
         ),
         (_, "GCSKey") => (!is_service_account(value)).then_some(
@@ -41,6 +48,24 @@ pub(super) fn fault(
              has a project_id.",
         ),
         (_, "privatekey") => private_key_fault(value),
+        _ => None,
+    }
+}
+
+/// Ahead of a user name it stands for the computer that the collector runs on.
+const OWN_COMPUTER: &str = r".\";
+
+/// What can go wrong with a value that has the right form.
+pub(super) fn caution(
+    destination: Destination,
+    field: &UploadField,
+    value: &str,
+) -> Option<&'static str> {
+    match (destination, field.name) {
+        (Destination::Smb, "username") => value.starts_with(OWN_COMPUTER).then_some(
+            r"With .\ in front, this only works for a share on the computer that the collector runs on.",
+        ),
+        (_, "hostkey") => host_key_caution(value),
         _ => None,
     }
 }

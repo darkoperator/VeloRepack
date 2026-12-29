@@ -254,6 +254,7 @@ fn field_name(field: Field) -> String {
         Field::ExtraPath(i) => return format!("extra path {}", i + 1),
         Field::Artifacts => "artifacts",
         Field::Limits => "limits and format",
+        Field::Iis => "IIS logs",
         Field::Upload(_) => "upload destination",
     }
     .into()

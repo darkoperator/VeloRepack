@@ -239,8 +239,8 @@ fn awkward(field: &str) -> String {
         }
         "endpoint" => "[2001:db8::1]:2222".into(),
         "server_address" => r"\\10.0.0.1:445\ü 'x', {y}$ #1\ß & (sub)".into(),
-        // Velociraptor can't use a colon here.
-        "username" => format!(" {field} {ODD}").replace(':', ";"),
+        // Velociraptor can't use a colon or a backslash here.
+        "username" => format!(" {field} {ODD}").replace([':', '\\'], ";"),
         // The one form that Velociraptor can match, so nothing in it can be awkward.
         "hostkey" => {
             let part = |part: &[u8]| [&(part.len() as u32).to_be_bytes(), part].concat();

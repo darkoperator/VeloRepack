@@ -1,9 +1,9 @@
 //! What the keys for SFTP must look like. Only their form is checked, not whether they work.
 
 use base64::Engine as _;
-use base64::alphabet::STANDARD;
-use base64::engine::{GeneralPurpose, GeneralPurposeConfig};
 use base64::prelude::BASE64_STANDARD;
+
+use super::super::pem::{decoded, der_sequence, first_block};
 
 const NOT_A_KEY: &str = "This is not a private key in PEM format. It starts with \"-----BEGIN\" \
                          and \"PRIVATE KEY-----\".";
@@ -11,20 +11,13 @@ const PASSPHRASE: &str = "This private key has a passphrase, which Velociraptor 
                           a key without one.";
 const UNUSABLE: &str = "This private key is damaged, or of a kind that Velociraptor can't use.";
 
-/// Like Go's `base64.StdEncoding`, which ignores bits that are left over at the end.
-const GO_BASE64: GeneralPurpose = GeneralPurpose::new(
-    &STANDARD,
-    GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
-);
-
 /// Why a private key can't work. Velociraptor has no place for a passphrase.
 pub(super) fn private_key_fault(pem: &str) -> Option<&'static str> {
     let block = first_block(pem).filter(|block| block.label.ends_with("PRIVATE KEY"));
     let Some(block) = block else {
         return Some(NOT_A_KEY);
     };
-    let body = block.body.replace([' ', '\t', '\r', '\n'], "");
-    let Ok(key) = GO_BASE64.decode(body) else {
+    let Some(key) = decoded(&block) else {
         return Some(UNUSABLE);
     };
     if block.is_encrypted || block.label == "ENCRYPTED PRIVATE KEY" {
@@ -39,81 +32,11 @@ pub(super) fn private_key_fault(pem: &str) -> Option<&'static str> {
     }
 }
 
-struct Block<'a> {
-    label: &'a str,
-    /// Whether its headers say so.
-    is_encrypted: bool,
-    body: &'a str,
-}
-
-/// Finds the block that ends first, by the rules of Go's `pem.Decode`. Go skips a malformed
-/// block and looks for another one; this gives up.
-fn first_block(pem: &str) -> Option<Block<'_>> {
-    const BEGIN: &str = "-----BEGIN ";
-    const END: &str = "\n-----END ";
-    let end = pem.find(END)?;
-    // The last BEGIN ahead of it counts, so one without an END is no more than text.
-    let begin = pem[..end].rfind(BEGIN)?;
-    if begin > 0 && !pem[..begin].ends_with('\n') {
-        return None;
-    }
-    let (first, mut body) = split_line(&pem[begin + BEGIN.len()..end]);
-    let label = first.strip_suffix("-----")?;
-    let after = pem[end + END.len()..].strip_prefix(label)?;
-    if !split_line(after.strip_prefix("-----")?).0.is_empty() {
-        return None;
-    }
-
-    // Each line with a colon is a header, up to the first one without. There the body starts,
-    // whether that line is blank or not.
-    let mut is_encrypted = false;
-    loop {
-        let (line, rest) = split_line(body);
-        let Some((name, value)) = line.split_once(':') else {
-            break;
-        };
-        if name.trim() == "Proc-Type" {
-            is_encrypted = value.contains("ENCRYPTED");
-        }
-        body = rest;
-    }
-    Some(Block {
-        label,
-        is_encrypted,
-        body,
-    })
-}
-
-/// The first line without its end and the blanks before that, and what follows it.
-fn split_line(text: &str) -> (&str, &str) {
-    let (line, rest) = match text.split_once('\n') {
-        Some((line, rest)) => (line.strip_suffix('\r').unwrap_or(line), rest),
-        None => (text, ""),
-    };
-    (line.trim_end_matches([' ', '\t']), rest)
-}
-
 /// Whether it is a DER sequence of exactly this length that starts with a version, as all these
 /// kinds of keys do.
 fn is_der_key(key: &[u8]) -> bool {
-    const SEQUENCE: u8 = 0x30;
     const INTEGER: u8 = 2;
-    let Some((&[SEQUENCE, first], rest)) = key.split_first_chunk::<2>() else {
-        return false;
-    };
-    let (len, inner) = match first {
-        0..=0x7f => (usize::from(first), rest),
-        // The length follows in this many bytes. No key needs more.
-        0x81..=0x83 => {
-            let Some((len, inner)) = rest.split_at_checked(usize::from(first & 0x7f)) else {
-                return false;
-            };
-            let len = len.iter().fold(0, |len, b| (len << 8) | usize::from(*b));
-            (len, inner)
-        }
-        _ => return false,
-    };
-    inner.len() == len && inner.first() == Some(&INTEGER)
+    der_sequence(key).is_some_and(|inner| inner.first() == Some(&INTEGER))
 }
 
 fn openssh_fault(key: &[u8]) -> Option<&'static str> {
@@ -166,6 +89,23 @@ pub(super) fn is_host_key(value: &str) -> bool {
         return false;
     };
     *inner_kind == kind.as_bytes() && has_values_of(kind, values)
+}
+
+/// A server shows only one of its keys, the first in the client's order that it has. For
+/// Velociraptor 0.77.6 that is the default of `golang.org/x/crypto` v0.59.0: ECDSA (256, 384, 521),
+/// then RSA, then Ed25519. DSA is not in it.
+pub(super) fn host_key_caution(key: &str) -> Option<&'static str> {
+    match key.split(' ').next()? {
+        "ssh-rsa" | "ssh-ed25519" => Some(
+            "If the server has an ECDSA key, it shows Velociraptor that one, and the upload fails. \
+             Enter the ECDSA key then.",
+        ),
+        "ssh-dss" => Some(
+            "Velociraptor doesn't accept host keys of this type, so the upload always fails. \
+             Enter another key of the server, ECDSA if it has one.",
+        ),
+        _ => None,
+    }
 }
 
 /// Whether these are what a public key of this type consists of.

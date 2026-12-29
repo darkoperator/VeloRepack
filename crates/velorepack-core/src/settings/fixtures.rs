@@ -7,7 +7,7 @@ use crate::catalog::{Catalog, TRIAGE};
 use crate::config::CollectorConfig;
 use crate::test_support::sample;
 
-pub(super) const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+pub(super) use crate::test_support::RSA_CERTIFICATE as PEM;
 
 pub(super) fn cat() -> &'static Catalog {
     Catalog::builtin()

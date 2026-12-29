@@ -515,7 +515,7 @@ async fn limits_round_trip(cx: &mut TestAppContext) {
     let limits = ui.settings().limits;
     assert_eq!(limits.filename_template, "Case-%FQDN%");
     assert_eq!(limits.format, "jsonl");
-    assert_eq!(Number::ALL.map(|n| n.of(&limits)), [2, 3, 4, 5, 6]);
+    assert_eq!(Number::ALL.map(|n| n.of(&limits).clone()), [2, 3, 4, 5, 6]);
     assert_eq!(
         Switch::ALL.map(|s| s.of(&limits)),
         [true, false, false, true]
@@ -541,6 +541,21 @@ async fn limits_round_trip(cx: &mut TestAppContext) {
     ui.retype("timeout", "0");
     ui.retype("filename_template", "");
     assert!(ui.shows("Enter a name for the output file."));
+}
+
+#[gpui_kit::test]
+fn a_limit_that_is_no_number_is_shown(cx: &mut TestAppContext) {
+    let mut config = sample();
+    config.set_param("Timeout", "1h".into());
+    let mut ui = Ui::with_config(cx, &config);
+    let warning = "Overall timeout is stored as \"1h\", which is no whole number from 0 to \
+                   4294967295. It is kept until you enter another value.";
+    assert!(ui.shows(warning));
+    ui.click("limits");
+    assert_eq!(ui.value("timeout").as_deref(), Some("1h"));
+    assert!(ui.shows(warning) && ui.can_save() && !ui.dirty());
+    ui.retype("timeout", "0");
+    assert!(!ui.shows(warning) && ui.can_save() && ui.dirty());
 }
 
 #[gpui_kit::test]

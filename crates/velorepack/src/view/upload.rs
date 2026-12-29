@@ -28,6 +28,9 @@ const CUSTOM: &str = "Custom";
 const WARNING: &str = "Anyone holding this collector can recover these credentials. Use an account \
                        that can only upload, ideally one that expires.";
 
+const HANGS: &str = "If an upload to the share fails, the collector never ends by itself. The zip on \
+                     the target is complete by then, so you can stop the collector.";
+
 /// The fields of this section.
 pub struct UploadFields {
     destination: Entity<SelectState<Choices>>,
@@ -156,7 +159,7 @@ fn example(destination: Destination, field: &str) -> &'static str {
         (_, "server_address") => r"\\server\share",
         (Destination::Sftp, "endpoint") => "sftp.example.com:22",
         (_, "path") => "/uploads",
-        (_, "hostkey") => "ssh-ed25519 AAAA…",
+        (_, "hostkey") => "ecdsa-sha2-nistp256 AAAA…",
         (_, "url") => "https://dav.example.com/uploads",
         (_, "user_agent") => "Optional",
         _ => "",
@@ -167,9 +170,14 @@ fn example(destination: Destination, field: &str) -> &'static str {
 fn hint(field: &str) -> Option<&'static str> {
     match field {
         "server_address" => Some("A folder below the share must already exist."),
-        "hostkey" => {
-            Some("The key type and the key, with one space between them and nothing else.")
-        }
+        "username" => Some(
+            "Enter only the name. It means an account of the server, or of the domain that the \
+             server belongs to.",
+        ),
+        "hostkey" => Some(
+            "The key type and the key, with one space between them and nothing else. Use the \
+             server's ECDSA key if it has one.",
+        ),
         _ => None,
     }
 }
@@ -241,6 +249,8 @@ impl AppState {
             .disabled(locked);
         let upload = doc.now.upload.as_ref();
         let fields = upload.map_or(&[][..], |u| upload_fields(u.destination));
+        let is_smb = destination(&doc.now) == Some(Destination::Smb);
+        let hangs = is_smb.then(|| message(id("hangs"), Tone::Info, HANGS, cx).into_any_element());
         let rows = fields.iter().zip(upload.into_iter().cycle());
         let rows: Vec<_> = rows
             .map(|(field, upload)| {
@@ -262,7 +272,8 @@ impl AppState {
                 row("Destination")
                     .wide()
                     .child(div().w(px(280.)).child(select))
-                    .children(custom),
+                    .children(custom)
+                    .children(hangs),
             )
             .children(rows)
             .into_any_element()

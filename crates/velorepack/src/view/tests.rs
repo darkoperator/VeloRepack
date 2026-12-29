@@ -19,8 +19,10 @@ use gpui_kit::{
 };
 use velorepack_core::Error;
 use velorepack_core::catalog::Catalog;
-use velorepack_core::settings::{IisState, Protection, Settings};
-use velorepack_core::test_support::{AMD64, fake_collector, sample};
+use velorepack_core::settings::{FilePolicy, IisState, Protection, Settings};
+use velorepack_core::test_support::{
+    AMD64, EC_CERTIFICATE, RSA_CERTIFICATE, fake_collector, sample,
+};
 use velorepack_core::upgrade::{Opened, open_bytes};
 
 use super::guard_closing;
@@ -30,7 +32,6 @@ const PASSWORD_WARNING: &str = "Anyone holding this collector can recover this p
 const TEMP_WARNING: &str = "This folder must already exist on the target, on an NTFS drive, with \
                             free space for the target's RAM. Otherwise Velociraptor uses the \
                             system temp folder.";
-const PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
 
 /// Something that takes as long as a test wants, such as reading a collector.
 #[derive(Clone, Default)]
@@ -428,7 +429,7 @@ fn the_saved_password_is_loaded_but_hidden(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn certificate_comes_from_a_file(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
-    let path = write(&folder, "zip.pem", PEM.as_bytes());
+    let path = write(&folder, "zip.pem", RSA_CERTIFICATE.as_bytes());
     let mut ui = Ui::with_sample(cx);
     ui.choose_protection(ProtectionKind::Certificate).await;
     assert!(ui.shows("No certificate chosen"));
@@ -437,8 +438,43 @@ async fn certificate_comes_from_a_file(cx: &mut TestAppContext) {
     assert!(ui.shows("zip.pem"));
     assert_eq!(
         ui.settings().protection,
-        Protection::Certificate(PEM.into())
+        Protection::Certificate(RSA_CERTIFICATE.into())
     );
+}
+
+#[gpui_kit::test]
+fn a_certificate_that_velociraptor_cannot_use_is_named(cx: &mut TestAppContext) {
+    const NO_RSA: &str = "This certificate has no RSA key, and Velociraptor can only encrypt for \
+                          RSA. Nobody could open the zip. Choose a certificate with an RSA key of \
+                          at least 2048 bits.";
+    let mut ui = Ui::with_sample(cx);
+    ui.state(|app| {
+        app.set_protection(ProtectionKind::Certificate);
+        app.set_certificate("ec.pem".into(), Ok(EC_CERTIFICATE.into()));
+    });
+    assert!(ui.shows(NO_RSA) && !ui.can_save());
+    // One with a byte order mark is as good as without.
+    ui.state(|app| {
+        app.set_certificate("rsa.pem".into(), Ok(format!("\u{feff}{RSA_CERTIFICATE}")));
+    });
+    assert!(!ui.shows(NO_RSA) && ui.can_save());
+    assert_eq!(
+        ui.settings().protection,
+        Protection::Certificate(RSA_CERTIFICATE.into())
+    );
+}
+
+#[gpui_kit::test]
+fn hashes_only_is_said_at_the_iis_logs_and_targets(cx: &mut TestAppContext) {
+    const IIS: &str = "With the file policy \"Hashes only\", these logs are only listed with their \
+                       hashes. The files are not collected.";
+    const KAPE: &str = "With the file policy \"Hashes only\", the files that the KAPE targets match \
+                        are only listed with their hashes, not collected. Extra paths are still \
+                        collected.";
+    let mut ui = Ui::with_sample(cx);
+    assert!(!ui.shows(IIS) && !ui.shows(KAPE));
+    ui.state(|app| app.set_policy(FilePolicy::HashOnly));
+    assert!(ui.shows(IIS) && ui.shows(KAPE) && ui.can_save());
 }
 
 #[gpui_kit::test]

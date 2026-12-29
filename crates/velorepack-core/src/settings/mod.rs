@@ -4,9 +4,11 @@
 //! stays as it was until the user edits it.
 
 mod apply;
+mod certificate;
 mod changes;
 mod iis;
 mod params;
+mod pem;
 mod read;
 mod upload;
 mod validate;
@@ -66,6 +68,14 @@ pub enum Protection {
     Unsupported(String),
 }
 
+impl Protection {
+    /// The certificate in the text of a PEM file. Some editors put a byte order mark ahead of it,
+    /// and with that Velociraptor finds no certificate.
+    pub fn certificate(pem: &str) -> Self {
+        Self::Certificate(pem.trim_start_matches('\u{feff}').into())
+    }
+}
+
 impl fmt::Debug for Protection {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
@@ -94,19 +104,61 @@ pub struct Triage {
     pub slow_searches: bool,
 }
 
+/// A limit that should be a whole number.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Limit {
+    Number(u32),
+    /// What the collector stores instead of one, as text.
+    Other(String),
+}
+
+impl From<u32> for Limit {
+    fn from(number: u32) -> Self {
+        Self::Number(number)
+    }
+}
+
+impl PartialEq<u32> for Limit {
+    fn eq(&self, number: &u32) -> bool {
+        *self == Self::Number(*number)
+    }
+}
+
+impl fmt::Display for Limit {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Number(number) => number.fmt(f),
+            Self::Other(text) => f.write_str(text),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Limits {
     pub filename_template: String,
     pub format: String,
-    pub level: u32,
-    pub concurrency: u32,
-    pub cpu_limit: u32,
-    pub progress_timeout: u32,
-    pub timeout: u32,
+    pub level: Limit,
+    pub concurrency: Limit,
+    pub cpu_limit: Limit,
+    pub progress_timeout: Limit,
+    pub timeout: Limit,
     pub delete_on_exit: bool,
     pub require_admin: bool,
     pub verbose: bool,
     pub prompt: bool,
+}
+
+impl Limits {
+    /// The whole numbers and what they are called.
+    pub(super) fn numbers(&self) -> [(&'static str, &Limit); 5] {
+        [
+            ("Compression level", &self.level),
+            ("Concurrency", &self.concurrency),
+            ("CPU limit", &self.cpu_limit),
+            ("Progress timeout", &self.progress_timeout),
+            ("Overall timeout", &self.timeout),
+        ]
+    }
 }
 
 /// What the UI edits. `Debug` names the artifact arguments but never prints their values, which

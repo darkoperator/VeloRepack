@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use velorepack_core::catalog::{Catalog, ParamDef, TRIAGE};
 use velorepack_core::settings::{
-    FilePolicy, Limits, Listed, Triage, definition, has_own_control, listed, param_fault,
+    FilePolicy, Limit, Limits, Listed, Triage, definition, has_own_control, listed, param_fault,
 };
 
 use super::{AppState, Doc, RemovedTriage};
@@ -48,17 +48,17 @@ impl Number {
         }
     }
 
-    pub fn of(self, limits: &Limits) -> u32 {
+    pub fn of(self, limits: &Limits) -> &Limit {
         match self {
-            Self::Level => limits.level,
-            Self::Concurrency => limits.concurrency,
-            Self::CpuLimit => limits.cpu_limit,
-            Self::ProgressTimeout => limits.progress_timeout,
-            Self::Timeout => limits.timeout,
+            Self::Level => &limits.level,
+            Self::Concurrency => &limits.concurrency,
+            Self::CpuLimit => &limits.cpu_limit,
+            Self::ProgressTimeout => &limits.progress_timeout,
+            Self::Timeout => &limits.timeout,
         }
     }
 
-    fn set(self, limits: &mut Limits, value: u32) {
+    fn set(self, limits: &mut Limits, value: Limit) {
         *match self {
             Self::Level => &mut limits.level,
             Self::Concurrency => &mut limits.concurrency,
@@ -380,12 +380,21 @@ impl AppState {
         }
     }
 
-    /// Takes over a number, or keeps what was typed beside the last one if it is none.
+    /// Takes over a number, or keeps what was typed beside the last one if it is none. What the
+    /// collector came with is taken in any case.
     pub fn set_number(&mut self, number: Number, text: &str) {
-        let Some(now) = self.edit() else { return };
+        let Some(Doc { before, now, .. }) = self.edit_doc() else {
+            return;
+        };
+        let original = number.of(&before.limits);
         // `parse` would also take a plus sign.
         let digits = text.bytes().all(|b| b.is_ascii_digit());
-        match text.parse().ok().filter(|_| digits) {
+        let value = if original.to_string() == text {
+            Some(original.clone())
+        } else {
+            text.parse().ok().filter(|_| digits).map(Limit::Number)
+        };
+        match value {
             Some(value) => {
                 number.set(&mut now.limits, value);
                 self.detail.numbers.remove(&number);
@@ -427,7 +436,7 @@ fn in_order_of(items: &mut [String], original: &[String]) {
 mod tests {
     use velorepack_core::settings::Settings;
 
-    use velorepack_core::settings::IisState;
+    use velorepack_core::settings::{IisState, Limit};
     use velorepack_core::test_support::{AMD64, fake_collector, sample};
 
     use super::super::tests::{app, now, opened};
@@ -659,6 +668,25 @@ mod tests {
         assert!(unchanged(&app));
         app.set_number(Number::Level, "10");
         assert!(!app.can_save());
+    }
+
+    #[test]
+    fn a_limit_that_is_no_number_can_be_replaced_and_restored() {
+        let mut config = sample();
+        config.set_param("Timeout", "1h".into());
+        let exe = fake_collector(AMD64, Some((0, 74, 5)), &config.to_bytes());
+        let mut app = opened(&exe);
+        let timeout = |app: &AppState| now(app).limits.timeout.clone();
+        assert_eq!(timeout(&app), Limit::Other("1h".into()));
+        assert!(!app.dirty() && app.can_save());
+        app.set_number(Number::Timeout, "0");
+        assert!(app.dirty() && timeout(&app) == 0);
+        app.set_number(Number::Timeout, "1");
+        app.set_number(Number::Timeout, "2h");
+        assert!(!app.can_save());
+        app.set_number(Number::Timeout, "1h");
+        assert!(!app.dirty() && app.can_save());
+        assert_eq!(timeout(&app), Limit::Other("1h".into()));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! What is wrong with the settings, and the accepted forms of drives and paths.
 
-use super::{Protection, Settings, upload};
+use super::{FilePolicy, IisState, Limit, Protection, Settings, certificate, upload};
 use crate::catalog::{EXTRA_PATHS_NAME as EXTRA, TRIAGE};
 
 /// Something wrong with the settings. A blocking problem prevents saving.
@@ -22,6 +22,7 @@ pub enum Field {
     ExtraPath(usize),
     Artifacts,
     Limits,
+    Iis,
     /// The field of the upload destination.
     Upload(&'static str),
 }
@@ -72,6 +73,17 @@ impl Settings {
                      \"-----END CERTIFICATE-----\".",
                 );
             }
+            // Also if the collector came with it: nobody could open its zips.
+            Protection::Certificate(pem) => match certificate::check(pem) {
+                Err(text) => add(Field::Protection, true, &text),
+                Ok(certificate) if certificate.is_expired => add(
+                    Field::Protection,
+                    false,
+                    "This certificate has expired. Velociraptor uses it all the same. Make sure \
+                     that you still have its private key.",
+                ),
+                Ok(_) => {}
+            },
             Protection::Unsupported(scheme) => add(
                 Field::Protection,
                 true,
@@ -96,6 +108,23 @@ impl Settings {
                     Field::Artifacts,
                     true,
                     "Choose at least one KAPE target, or remove Windows.Triage.Targets.",
+                );
+            }
+            if triage.policy == FilePolicy::HashOnly {
+                if self.iis() != IisState::Off {
+                    add(
+                        Field::Iis,
+                        false,
+                        "With the file policy \"Hashes only\", these logs are only listed with \
+                         their hashes. The files are not collected.",
+                    );
+                }
+                add(
+                    Field::Artifacts,
+                    false,
+                    "With the file policy \"Hashes only\", the files that the KAPE targets match \
+                     are only listed with their hashes, not collected. Extra paths are still \
+                     collected.",
                 );
             }
         }
@@ -125,6 +154,24 @@ impl Settings {
                      short names and would collect nothing. Use the full name.",
                 );
             }
+            if has_pattern_marks(path, &parts) {
+                add(
+                    field,
+                    false,
+                    r"[abc] stands for one of these characters and {a,b} for a or b. If a name really has [ ] or { } in it, type ? in place of each, such as D:\?Name?\**.",
+                );
+            }
+            if parts
+                .iter()
+                .any(|part| part.ends_with([' ', '.']) && *part != ".")
+            {
+                add(
+                    field,
+                    false,
+                    "A name in this path ends with a space or a dot. Windows leaves those out of \
+                     names, so the search finds nothing. Remove them.",
+                );
+            }
             if parts.last().is_some_and(|last| is_bare(last)) {
                 add(
                     field,
@@ -138,7 +185,25 @@ impl Settings {
         if limits.filename_template.is_empty() {
             add(Field::Limits, true, "Enter a name for the output file.");
         }
-        if limits.level > 9 {
+        for (name, limit) in limits.numbers() {
+            if let Limit::Other(stored) = limit {
+                let shown: String = stored.chars().take(40).collect();
+                let text = format!(
+                    "{name} is stored as \"{shown}\", which is no whole number from 0 to {}. It is \
+                     kept until you enter another value.",
+                    u32::MAX
+                );
+                add(Field::Limits, false, &text);
+            }
+        }
+        if matches!(limits.cpu_limit, Limit::Number(101..)) {
+            add(
+                Field::Limits,
+                limits.cpu_limit != before.limits.cpu_limit,
+                "Set the CPU limit from 0 to 100. Velociraptor ignores a higher one.",
+            );
+        }
+        if matches!(limits.level, Limit::Number(10..)) {
             add(
                 Field::Limits,
                 true,
@@ -250,11 +315,41 @@ fn extra_path_fault(path: &str) -> Option<&'static str> {
         Some("Remove the characters \" < > | and any line breaks or tabs from the path.")
     } else if has_variable(path) {
         Some("Variables such as %USERPROFILE% are not expanded here. Type the full path.")
+    } else if path.starts_with(is_separator) && path[1..].starts_with(is_separator) {
+        // The search starts at the list of drives, where none of these is.
+        Some(
+            r"The search finds nothing under a network path or one that starts with \\?\ or \\.\. Start with a drive letter, such as D:\Folder\*.log.",
+        )
     } else if !is_absolute(path) {
-        Some(r"Enter a full path, such as D:\Folder\file.txt or \\server\share\*.log.")
+        Some(r"Enter a full path, such as D:\Folder\file.txt or D:\Folder\*.log.")
     } else {
         None
     }
+}
+
+/// Whether `[ ]` or `{ }` do something in this path that a real name could not have meant. A list
+/// such as `*.{evtx,log}` is taken for a pattern, but not if there are brackets too. A bracket
+/// without its other half stands for itself.
+fn has_pattern_marks(path: &str, parts: &[&str]) -> bool {
+    let has_set = |part: &&str| {
+        part.split_once('[')
+            .is_some_and(|(_, rest)| rest.contains(']'))
+    };
+    parts.iter().any(has_set) || !has_only_lists(path)
+}
+
+/// Whether every brace belongs to a pair with a comma in it. Velociraptor drops the braces of any
+/// other pair, and refuses a path with one that has no other half.
+fn has_only_lists(path: &str) -> bool {
+    let mut rest = path.to_owned();
+    while let Some(end) = rest.find('}') {
+        let start = rest[..end].rfind('{');
+        let Some(start) = start.filter(|start| rest[*start..end].contains(',')) else {
+            return false;
+        };
+        rest.replace_range(start..=end, "");
+    }
+    !rest.contains('{')
 }
 
 /// Like `USERNA~1` or `LONGFI~1.TXT`.
@@ -276,11 +371,12 @@ fn is_bare(last: &str) -> bool {
 mod tests {
     use serde_json::json;
 
-    use super::super::Secret;
     use super::super::fixtures::{
         KEY_KINDS, PEM, arg, cat, edit, private_key, read, settings, upgraded,
     };
+    use super::super::{FilePolicy, Limit, Secret};
     use super::*;
+    use crate::test_support::{EC_CERTIFICATE, EXPIRED_CERTIFICATE, SHORT_RSA_CERTIFICATE};
 
     /// The problems found after `change`, as (blocking, text), for one field.
     fn problems(field: Field, change: impl FnOnce(&mut Settings)) -> Vec<(bool, String)> {
@@ -329,13 +425,7 @@ mod tests {
                 r"If this is a folder, end it with \ to collect its contents.".to_owned()
             )]
         );
-        for path in [
-            r"D:\a.txt",
-            r"D:\Shares\**",
-            r"D:\Sh*",
-            r"D:\Shares\",
-            r"\\srv\share\a.log",
-        ] {
+        for path in [r"D:\a.txt", r"D:\Shares\**", r"D:\Sh*", r"D:\Shares\"] {
             assert!(path_problems(path).is_empty(), "{path}");
         }
     }
@@ -348,6 +438,11 @@ mod tests {
             "D:a.txt",
             r"\a.txt",
             r"\\srv",
+            r"\\srv\share\**",
+            r"//srv/share/a.txt",
+            r"\/srv\share\a.txt",
+            r"\\?\C:\Logs\**",
+            r"\\.\C:\Logs\**",
             r"D:\a|b.txt",
             r"D:\a<b.txt",
             r"D:\a>b.txt",
@@ -359,12 +454,7 @@ mod tests {
             let found = path_problems(path);
             assert!(found.iter().any(|p| p.0), "{path}: {found:?}");
         }
-        for path in [
-            "D:/a/b.txt",
-            r"\\srv\share\*.log",
-            r"D:\100%\a.txt",
-            r"D:\a?.txt",
-        ] {
+        for path in ["D:/a/b.txt", r"D:\100%\a.txt", r"D:\a?.txt"] {
             assert!(path_problems(path).is_empty(), "{path}");
         }
         for path in [
@@ -383,6 +473,82 @@ mod tests {
             s.extra_paths = vec![r"D:\a.txt".into(), "bad".into()];
         });
         assert_eq!(second.len(), 1);
+    }
+
+    /// Velociraptor starts at the list of drives, where these are not.
+    #[test]
+    fn a_network_or_device_path_is_named_as_such() {
+        for path in [r"\\srv\share\**", r"\\?\C:\Logs\**", r"\\.\C:\Logs\**"] {
+            assert_eq!(
+                path_problems(path),
+                [(
+                    true,
+                    r"The search finds nothing under a network path or one that starts with \\?\ or \\.\. Start with a drive letter, such as D:\Folder\*.log."
+                        .to_owned()
+                )],
+                "{path}"
+            );
+        }
+        let found = path_problems("Logs");
+        assert!(
+            matches!(&found[..], [(true, text)] if !text.contains(r"\\")),
+            "{found:?}"
+        );
+    }
+
+    /// Checked with the official exe: which names each of these finds.
+    #[test]
+    fn pattern_characters_that_a_name_can_hold_warn() {
+        for path in [
+            r"D:\Shares\[Finance]\**",
+            r"D:\Shares\{0A1B-2C3D}\**",
+            r"D:\a[0-9].log",
+            r"D:\[a]\*.{evtx,log}",
+            r"D:\{x}\*.{evtx,log}",
+            // These make Velociraptor refuse the whole path.
+            r"D:\a{b\**",
+            r"D:\a}b\**",
+            r"D:\{}\**",
+        ] {
+            let found = path_problems(path);
+            assert!(
+                matches!(&found[..], [(false, text)] if text.contains(r"D:\?Name?\")),
+                "{path}: {found:?}"
+            );
+        }
+        for path in [
+            r"D:\Logs\*.{evtx,log}",
+            r"D:\{Logs,Old\Logs}\**",
+            r"D:\{a,b{c,d}}\**",
+            r"D:\?Finance?\**",
+            // Without the other half these stand for themselves.
+            r"D:\[open\**",
+            r"D:\close]\**",
+            r"D:\close]\[open\**",
+        ] {
+            assert_eq!(path_problems(path), [], "{path}");
+        }
+    }
+
+    #[test]
+    fn names_that_end_with_a_space_or_a_dot_warn() {
+        for path in [
+            r"D:\Shares\a.txt ",
+            r"D:\Shares \a.txt",
+            r"D:\Shares.\a.txt",
+            r"D:\Shares\*.",
+            r"D:\a\..\b\**",
+            "D:/Shares /**",
+        ] {
+            let found = path_problems(path);
+            assert!(
+                matches!(&found[..], [(false, text)] if text.contains("a space or a dot")),
+                "{path}: {found:?}"
+            );
+        }
+        for path in [r"D:\a b\ c.txt", r"D:\.\a.txt", r"D:\a.b\**"] {
+            assert_eq!(path_problems(path), [], "{path}");
+        }
     }
 
     #[test]
@@ -481,6 +647,85 @@ mod tests {
         }
     }
 
+    /// A collector with one of these would make zips that nobody can open, so it makes no
+    /// difference that it came with it.
+    #[test]
+    fn a_certificate_that_velociraptor_cannot_use_blocks() {
+        let bom = format!("\u{feff}{PEM}");
+        for (pem, part) in [
+            (EC_CERTIFICATE, "no RSA key"),
+            (SHORT_RSA_CERTIFICATE, "1024 bits"),
+            (
+                "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+                "damaged",
+            ),
+            (&bom, "damaged"),
+        ] {
+            let s = settings(|s| s.protection = Protection::Certificate(pem.into()));
+            for before in [&settings(|_| {}), &s] {
+                let found: Vec<Problem> = s.validate(before);
+                let found: Vec<_> = found
+                    .iter()
+                    .filter(|p| p.field == Field::Protection)
+                    .collect();
+                let [problem] = found[..] else {
+                    panic!("{part}: {found:?}")
+                };
+                assert!(
+                    problem.blocking && problem.text.contains(part),
+                    "{problem:?}"
+                );
+                assert!(problem.text.contains("at least 2048 bits"), "{problem:?}");
+            }
+        }
+        let read = Protection::certificate(&bom);
+        assert!(read == Protection::Certificate(PEM.into()));
+    }
+
+    #[test]
+    fn an_expired_certificate_only_warns() {
+        let found = problems(Field::Protection, |s| {
+            s.protection = Protection::Certificate(EXPIRED_CERTIFICATE.into());
+        });
+        assert!(
+            matches!(&found[..], [(false, text)] if text.contains("expired")),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn hashes_only_says_which_files_are_not_collected() {
+        let hashes = |s: &mut Settings| s.triage.as_mut().unwrap().policy = FilePolicy::HashOnly;
+        for policy in [FilePolicy::AllFiles, FilePolicy::ExcludeSigned] {
+            for field in [Field::Iis, Field::Artifacts] {
+                let found = problems(field, |s| {
+                    s.triage.as_mut().unwrap().policy = policy.clone();
+                    s.set_iis(true, cat());
+                });
+                assert_eq!(found, [], "{field:?}");
+            }
+        }
+        let iis = problems(Field::Iis, |s| {
+            hashes(s);
+            s.set_iis(true, cat());
+        });
+        assert!(
+            matches!(&iis[..], [(false, text)] if text.contains("not collected")),
+            "{iis:?}"
+        );
+        assert_eq!(problems(Field::Iis, hashes), [], "there are no IIS logs");
+        // Extra paths have an artifact of their own that knows no policy.
+        let kape = problems(Field::Artifacts, |s| {
+            hashes(s);
+            s.extra_paths = vec![r"D:\a.txt".into()];
+        });
+        assert!(
+            matches!(&kape[..], [(false, text)] if text.contains("not collected")
+                && text.contains("Extra paths are still collected")),
+            "{kape:?}"
+        );
+    }
+
     #[test]
     fn no_artifacts_blocks() {
         let none = |s: &mut Settings| {
@@ -510,14 +755,62 @@ mod tests {
         }));
     }
 
+    /// Velociraptor ignores a limit above 100.
+    #[test]
+    fn a_cpu_limit_is_a_percentage() {
+        let with = |n: u32| settings(|s| s.limits.cpu_limit = n.into());
+        let check = |now: &Settings, before: &Settings| -> Vec<bool> {
+            let found = now.validate(before).into_iter();
+            let found = found.filter(|p| p.field == Field::Limits);
+            found.map(|p| p.blocking).collect()
+        };
+        assert_eq!(check(&with(101), &with(0)), [true]);
+        assert_eq!(check(&with(101), &with(101)), [false]);
+        assert!(check(&with(100), &with(0)).is_empty());
+    }
+
+    #[test]
+    fn a_limit_that_is_no_number_is_shown_and_kept() {
+        let mut c = upgraded();
+        c.set_param("Timeout", json!("1h"));
+        c.set_param("CpuLimit", json!(-5));
+        c.set_param("Level", json!(""));
+        let stored = c.clone();
+        let mut s = read(&c);
+        assert_eq!(s.limits.timeout, Limit::Other("1h".into()));
+        assert_eq!(s.limits.cpu_limit, Limit::Other("-5".into()));
+        assert_eq!(s.limits.level, 0);
+        let texts = |s: &Settings| -> Vec<(bool, String)> {
+            let found = s.validate(&read(&stored)).into_iter();
+            let found = found.filter(|p| p.field == Field::Limits);
+            found.map(|p| (p.blocking, p.text)).collect()
+        };
+        let found = texts(&s);
+        assert!(
+            matches!(&found[..], [(false, cpu), (false, timeout)]
+                if cpu.contains("CPU limit") && cpu.contains("\"-5\"")
+                && timeout.contains("Overall timeout") && timeout.contains("\"1h\"")),
+            "{found:?}"
+        );
+        s.apply(&mut c, cat());
+        assert!(c == stored);
+
+        // Zero is a value like any other now.
+        s.limits.timeout = 0.into();
+        s.apply(&mut c, cat());
+        assert_eq!(c.param("Timeout"), Some(&json!(0)));
+        assert_eq!(c.param("CpuLimit"), Some(&json!(-5)));
+        assert_eq!(texts(&s).len(), 1);
+    }
+
     #[test]
     fn limit_rules() {
         assert!(blocks(Field::Limits, |s| s
             .limits
             .filename_template
             .clear()));
-        assert!(blocks(Field::Limits, |s| s.limits.level = 10));
-        assert!(!blocks(Field::Limits, |s| s.limits.level = 9));
+        assert!(blocks(Field::Limits, |s| s.limits.level = 10.into()));
+        assert!(!blocks(Field::Limits, |s| s.limits.level = 9.into()));
         let odd = problems(Field::Limits, |s| s.limits.format = "xml".into());
         assert!(matches!(&odd[..], [(false, _)]), "{odd:?}");
         let c = {
