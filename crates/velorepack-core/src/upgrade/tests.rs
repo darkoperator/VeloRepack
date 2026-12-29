@@ -338,6 +338,18 @@ fn tools_block() {
 }
 
 #[test]
+fn a_tool_without_a_name_blocks() {
+    for tools in [json!([{"name": ""}]), json!([{}]), json!(["x"])] {
+        let (_, notes) = upgraded(|c| {
+            c.put_definition(json!({"name": "Custom.T", "tools": tools}));
+        });
+        assert_eq!(serious(&notes), ["artifact-tools:Custom.T"]);
+        let text = &note(&notes, "artifact-tools:Custom.T").text;
+        assert!(text.contains("(unnamed tool)"), "{text}");
+    }
+}
+
+#[test]
 fn tools_of_replaced_definitions_block() {
     for name in [KAPE, "Collector", FETCH_BINARY, TRIAGE] {
         let (_, notes) = upgraded(|c| {

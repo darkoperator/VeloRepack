@@ -409,7 +409,10 @@ fn block_embedded_tools(c: &CollectorConfig, notes: &mut Notes) {
             .map_or(&[][..], |def| list(def, "tools"));
         let tools: Vec<&str> = tools
             .iter()
-            .map(|tool| name_of(tool).unwrap_or("unnamed tool"))
+            .map(|tool| {
+                let name = name_of(tool).filter(|name| !name.is_empty());
+                name.unwrap_or("unnamed tool")
+            })
             .collect();
         note_tools(&name, &tools.join(", "), notes);
     }
