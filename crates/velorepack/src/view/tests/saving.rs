@@ -326,6 +326,77 @@ fn about_shows_the_licence_texts(cx: &mut TestAppContext) {
     assert!(!ui.there("dialog"));
 }
 
+impl Ui<'_> {
+    /// What choosing the item in the menu bar does.
+    fn menu(&mut self, item: impl gpui_kit::Action) {
+        self.cx.dispatch_action(self.window, item);
+        self.settle();
+    }
+}
+
+#[gpui_kit::test]
+fn quit_asks_about_unsaved_changes(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    ui.edit_temp("E:\\Temp");
+    ui.menu(menu::Quit);
+    assert!(ui.there("unsaved-discard"));
+    ui.click("unsaved-cancel");
+    assert!(!ui.there("dialog") && ui.unsaved());
+    ui.menu(menu::Quit);
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            window.click("unsaved-discard", cx)
+        })
+        .unwrap();
+    ui.cx.run_until_parked();
+    assert!(ui.cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn quit_waits_for_a_save(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    ui.edit_temp("E:\\Temp");
+    let gate = world.hold();
+    ui.save_as(&folder.path("new.exe"));
+    ui.menu(menu::Quit);
+    assert!(!ui.there("unsaved-discard"));
+    ui.finish(&gate);
+    ui.settle();
+    assert!(ui.there("saved-path"));
+    ui.cx.dispatch_action(ui.window, menu::Quit);
+    ui.cx.run_until_parked();
+    assert!(ui.cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn quit_without_changes_ends_the_app(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let ui = Ui::with_open(cx, &world, &folder);
+    ui.cx.dispatch_action(ui.window, menu::Quit);
+    ui.cx.run_until_parked();
+    assert!(ui.cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_menu_opens_collectors_and_about(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::started(cx, &world);
+    ui.menu(menu::About);
+    assert!(ui.there("about-licence"));
+    // Not on top of a dialog.
+    ui.menu(menu::OpenCollector);
+    assert!(!ui.cx.did_prompt_for_paths());
+    ui.click("dialog-close");
+    ui.menu(menu::OpenCollector);
+    let path = folder.path("collector.exe");
+    ui.cx
+        .simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    ui.settle();
+    assert_eq!(ui.file(), Some(path));
+}
+
 #[gpui_kit::test]
 fn footer_counts_changes_and_space(cx: &mut TestAppContext) {
     let (world, folder) = (World::with(Stored::Good), Folder::new());

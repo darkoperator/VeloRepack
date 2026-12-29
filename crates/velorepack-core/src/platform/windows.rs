@@ -14,6 +14,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::authenticode::signer_organisation;
 
+/// What messages call the system.
+pub const SYSTEM: &str = "Windows";
+
 /// `%LOCALAPPDATA%`
 pub(crate) fn app_data_root() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from)

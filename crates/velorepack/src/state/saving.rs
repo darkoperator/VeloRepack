@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::{AppContext as _, Context};
 use velorepack_core::Error;
 use velorepack_core::catalog::Catalog;
+use velorepack_core::platform::SYSTEM;
 use velorepack_core::save::{Existing, IfExists, Saved, field_name, suggested_name};
 use velorepack_core::settings::{Change, Protection, Settings, changes, upload_fields};
 use velorepack_core::upgrade::Severity;
@@ -24,11 +25,11 @@ pub const QUERY_WARNING: &str = "This replaces the collector's own main query, w
 
 /// What is shown over the window.
 pub enum Dialog {
-    /// What a save would do. `choosing` while Windows asks for the file name.
+    /// What a save would do. `choosing` while the system asks for the file name.
     Review {
         choosing: bool,
     },
-    /// Whether to replace a file. Only the answer to this counts, not that to Windows, which may
+    /// Whether to replace a file. Only the answer to this counts, not that to the system, which may
     /// not have asked.
     Replace(Replace),
     Saving,
@@ -186,7 +187,7 @@ impl AppState {
         self.ready_to_save() && matches!(self.dialog, Some(Dialog::Review { choosing: false }))
     }
 
-    /// Whether a save is running or about to start, or Windows is asking for the file name. Nothing
+    /// Whether a save is running or about to start, or the system is asking for the file name. Nothing
     /// else may start.
     pub fn busy(&self) -> bool {
         matches!(
@@ -207,7 +208,7 @@ impl AppState {
         }
     }
 
-    /// Lets Windows ask for the file name, and then saves.
+    /// Lets the system ask for the file name, and then saves.
     pub fn choose_destination(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = self.doc.as_ref().filter(|_| self.can_choose_destination()) else {
             return;
@@ -230,7 +231,7 @@ impl AppState {
                     Ok(Some(looked.await))
                 }
                 Ok(Ok(None)) | Err(_) => Ok(None),
-                Ok(Err(error)) => Err(format!("Windows can't show the file dialog: {error}")),
+                Ok(Err(error)) => Err(format!("{SYSTEM} can't show the file dialog: {error}")),
             };
             let _ = this.update(cx, |app, cx| {
                 match chosen {
@@ -297,7 +298,7 @@ impl AppState {
         .detach();
     }
 
-    /// Lets Windows ask for the file name again instead of replacing a file.
+    /// Lets the system ask for the file name again instead of replacing a file.
     pub fn choose_another_name(&mut self, cx: &mut Context<Self>) {
         if let Some(Dialog::Replace(Replace { looking: false, .. })) = self.dialog {
             self.back_to_review();
@@ -388,7 +389,7 @@ impl AppState {
         }
     }
 
-    /// Opens the text in the program that Windows has for text files.
+    /// Opens the text in the program that the system has for text files.
     pub fn show_legal_text(&mut self, text: LegalText, cx: &mut Context<Self>) {
         let Some(backend) = &self.backend else {
             return;
@@ -448,7 +449,7 @@ impl AppState {
     }
 }
 
-/// The file to write for a name chosen in the Windows dialog, which doesn't add the extension.
+/// The file to write for a name chosen in the system's dialog, which doesn't add the extension.
 fn as_exe(chosen: &Path) -> PathBuf {
     let is_exe = |extension: &OsStr| extension.eq_ignore_ascii_case("exe");
     if chosen.extension().is_some_and(is_exe) {

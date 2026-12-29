@@ -60,7 +60,14 @@ pub enum Error {
     DownloadStatus(u16),
     #[error("Cancelled.")]
     Cancelled,
-    #[error("Windows does not say where to keep app data: LOCALAPPDATA is not set.")]
+    #[cfg_attr(
+        windows,
+        error("Windows does not say where to keep app data: LOCALAPPDATA is not set.")
+    )]
+    #[cfg_attr(
+        not(windows),
+        error("macOS does not say where to keep app data: HOME is not set.")
+    )]
     NoAppData,
     /// Holds the exit code only: the output may contain passwords.
     #[error(
@@ -108,10 +115,15 @@ pub enum Error {
          Check its history, allow the file and save again.", .path.display()
     )]
     OutputRemoved { path: PathBuf },
-    #[error(
+    #[cfg_attr(windows, error(
         "{} can't be saved, because another program is using it or Windows denies access. Close \
          the program or choose another name.", .path.display()
-    )]
+    ))]
+    #[cfg_attr(not(windows), error(
+        "{} can't be saved, because macOS denies access. Check that the file isn't locked and \
+         that VeloRepack may use this folder (System Settings, Privacy & Security), or choose \
+         another place.", .path.display()
+    ))]
     OutputLocked { path: PathBuf },
     #[error(
         "Another program changed the new collector {} right after it was saved.",

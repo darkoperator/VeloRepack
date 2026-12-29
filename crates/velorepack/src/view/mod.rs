@@ -4,6 +4,7 @@ mod artifacts;
 mod base_setup;
 mod behaviour;
 mod limits;
+pub mod menu;
 pub mod quick;
 pub mod save_dialog;
 mod section;
@@ -27,6 +28,7 @@ use gpui_kit::{
     Window, div, px,
 };
 use velorepack_core::catalog::Catalog;
+use velorepack_core::platform::SYSTEM;
 use velorepack_core::upgrade::Severity;
 
 use crate::state::saving::Obstacle;
@@ -369,7 +371,7 @@ fn choose_file(
                     }
                 }
                 Err(error) => {
-                    app.fail(format!("Windows can't show the file dialog: {error}"));
+                    app.fail(format!("{SYSTEM} can't show the file dialog: {error}"));
                 }
             }
             cx.notify();

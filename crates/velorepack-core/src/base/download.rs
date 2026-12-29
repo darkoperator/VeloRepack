@@ -17,7 +17,7 @@ use crate::Error;
 /// Longest wait for a connection, and for each read after that.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// An agent that refuses anything but HTTPS, on redirects too, and uses the Windows
+/// An agent that refuses anything but HTTPS, on redirects too, and uses the system's
 /// TLS stack, certificate store and proxy setting.
 pub(super) fn agent() -> Agent {
     config().build().into()
@@ -105,7 +105,11 @@ fn failure(error: ureq::Error) -> Error {
             "the server redirected to an address that could not be used"
         }
         E::InvalidProxyUrl | E::ConnectProxyFailed(_) => {
-            "the proxy could not be used. Check the Windows proxy settings"
+            if cfg!(windows) {
+                "the proxy could not be used. Check the Windows proxy settings"
+            } else {
+                "the proxy could not be used. Check the environment variable HTTPS_PROXY"
+            }
         }
         E::Tls(_) | E::TlsRequired | E::NativeTls(_) | E::Pem(_) | E::Der(_) => {
             "a secure connection could not be made"

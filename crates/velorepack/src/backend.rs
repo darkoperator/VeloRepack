@@ -57,13 +57,13 @@ pub trait Backend: Send + Sync {
     /// The bytes that the settings need and those available.
     fn estimate(&self, config: CollectorConfig, settings: Settings) -> Job<(usize, usize)>;
     fn save(&self, order: Order) -> Job<Saved>;
-    /// Writes the text to a file that Windows can open.
+    /// Writes the text to a file that other programs can open.
     fn legal_file(&self, text: LegalText) -> Job<PathBuf>;
 }
 
 /// The official exe in its store on this computer.
 pub struct Official {
-    /// `None` if Windows doesn't say where to keep app data.
+    /// `None` if the system doesn't say where to keep app data.
     store: Option<Arc<BaseStore>>,
     /// The same for every copy of the pinned exe, so the exe is read for it only once.
     capacity: Arc<OnceLock<usize>>,

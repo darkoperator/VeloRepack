@@ -234,6 +234,10 @@ pub(super) fn explain(e: io::Error, path: &Path) -> Error {
         e if is_in_use(&e) => Error::OutputLocked { path },
         // The file or its folder was there a moment ago.
         e if e.kind() == ErrorKind::NotFound => Error::OutputRemoved { path },
+        // On a Mac this is about privacy or rights, and its own text helps nobody.
+        e if cfg!(target_os = "macos") && e.kind() == ErrorKind::PermissionDenied => {
+            Error::OutputLocked { path }
+        }
         e => e.into(),
     }
 }

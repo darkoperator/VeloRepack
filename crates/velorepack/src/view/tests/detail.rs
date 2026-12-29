@@ -8,6 +8,12 @@ use velorepack_core::settings::FilePolicy;
 use super::*;
 use crate::state::detail::{Number, Section, Switch};
 
+/// The key that goes behind the last line.
+const END_OF_TEXT: &str = if cfg!(target_os = "macos") {
+    "cmd-down"
+} else {
+    "ctrl-end"
+};
 const FINDER: &str = "Windows.Search.FileFinder";
 const SMB: &str = "Windows.Search.SMBFileFinder";
 const SRUM: &str = "Windows.Forensics.SRUM";
@@ -101,7 +107,7 @@ impl<'a> Ui<'a> {
         }
         self.frame(|window, cx| {
             window.click(id, cx);
-            window.press("ctrl-a", cx);
+            window.press("secondary-a", cx);
             if text.is_empty() {
                 window.press("backspace", cx);
             } else {
@@ -364,7 +370,7 @@ fn text_of_several_lines_keeps_them(cx: &mut TestAppContext) {
     ui.reveal(param(YARA, &rule.name));
     ui.frame(|window, cx| {
         window.click(param(YARA, &rule.name), cx);
-        window.press("ctrl-end", cx);
+        window.press(END_OF_TEXT, cx);
         window.input("// more", cx);
     });
     let expected = format!("{}// more", rule.default);

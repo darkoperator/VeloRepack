@@ -25,7 +25,7 @@ use velorepack_core::test_support::{
 };
 use velorepack_core::upgrade::{Opened, open_bytes};
 
-use super::guard_closing;
+use super::{guard_closing, menu};
 use crate::state::{AppState, ProtectionKind, Screen};
 
 const PASSWORD_WARNING: &str = "Anyone holding this collector can recover this password.";
@@ -100,6 +100,7 @@ impl<'a> Ui<'a> {
         let window = cx.open_window(size(px(1100.), px(height)), |window, cx| {
             let view = cx.new(|_| state);
             guard_closing(&view, window, cx);
+            menu::install(&view, window, cx);
             app = Some(view.clone());
             Root::new(view, window, cx)
         });

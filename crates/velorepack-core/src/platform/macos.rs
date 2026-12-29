@@ -8,6 +8,9 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// What messages call the system.
+pub const SYSTEM: &str = "macOS";
+
 /// `~/Library/Application Support`
 pub(crate) fn app_data_root() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?);

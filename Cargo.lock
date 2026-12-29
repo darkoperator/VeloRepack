@@ -7838,6 +7838,7 @@ version = "0.1.0"
 dependencies = [
  "embed-resource",
  "gpui-kit",
+ "libc",
  "serde_json",
  "tempfile",
  "velorepack-core",
