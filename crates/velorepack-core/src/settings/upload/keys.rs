@@ -1,6 +1,8 @@
 //! What the keys for SFTP must look like. Only their form is checked, not whether they work.
 
 use base64::Engine as _;
+use base64::alphabet::STANDARD;
+use base64::engine::{GeneralPurpose, GeneralPurposeConfig};
 use base64::prelude::BASE64_STANDARD;
 
 const NOT_A_KEY: &str = "This is not a private key in PEM format. It starts with \"-----BEGIN\" \
@@ -9,45 +11,86 @@ const PASSPHRASE: &str = "This private key has a passphrase, which Velociraptor 
                           a key without one.";
 const UNUSABLE: &str = "This private key is damaged, or of a kind that Velociraptor can't use.";
 
-/// Why a private key can't work. Velociraptor reads the first PEM block only and has no place
-/// for a passphrase.
+/// Like Go's `base64.StdEncoding`, which ignores bits that are left over at the end.
+const GO_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &STANDARD,
+    GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+);
+
+/// Why a private key can't work. Velociraptor has no place for a passphrase.
 pub(super) fn private_key_fault(pem: &str) -> Option<&'static str> {
-    let Some((label, text)) = first_block(pem).filter(|(l, _)| l.ends_with("PRIVATE KEY")) else {
+    let block = first_block(pem).filter(|block| block.label.ends_with("PRIVATE KEY"));
+    let Some(block) = block else {
         return Some(NOT_A_KEY);
     };
-    // Headers, such as `Proc-Type: 4,ENCRYPTED`, come first. Base64 has no colon.
-    let (headers, body): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| l.contains(':'));
-    let body: String = body.concat().split_whitespace().collect();
-    let Ok(key) = BASE64_STANDARD.decode(body) else {
+    let body = block.body.replace([' ', '\t', '\r', '\n'], "");
+    let Ok(key) = GO_BASE64.decode(body) else {
         return Some(UNUSABLE);
     };
-    let is_encrypted = headers
-        .iter()
-        .any(|h| h.starts_with("Proc-Type:") && h.contains("ENCRYPTED"));
-    if is_encrypted || label == "ENCRYPTED PRIVATE KEY" {
+    if block.is_encrypted || block.label == "ENCRYPTED PRIVATE KEY" {
         return Some(PASSPHRASE);
     }
-    match label {
+    match block.label {
         "OPENSSH PRIVATE KEY" => openssh_fault(&key),
-        "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY" | "DSA PRIVATE KEY" => {
+        "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY" => {
             (!is_der_key(&key)).then_some(UNUSABLE)
         }
         _ => Some(UNUSABLE),
     }
 }
 
-/// The label and the text of the first PEM block. Its first and last line stand alone.
-fn first_block(pem: &str) -> Option<(&str, &str)> {
+struct Block<'a> {
+    label: &'a str,
+    /// Whether its headers say so.
+    is_encrypted: bool,
+    body: &'a str,
+}
+
+/// Finds the block that ends first, by the rules of Go's `pem.Decode`. Go skips a malformed
+/// block and looks for another one; this gives up.
+fn first_block(pem: &str) -> Option<Block<'_>> {
     const BEGIN: &str = "-----BEGIN ";
-    let start = match pem.starts_with(BEGIN) {
-        true => 0,
-        false => pem.find(&format!("\n{BEGIN}"))? + 1,
+    const END: &str = "\n-----END ";
+    let end = pem.find(END)?;
+    // The last BEGIN ahead of it counts, so one without an END is no more than text.
+    let begin = pem[..end].rfind(BEGIN)?;
+    if begin > 0 && !pem[..begin].ends_with('\n') {
+        return None;
+    }
+    let (first, mut body) = split_line(&pem[begin + BEGIN.len()..end]);
+    let label = first.strip_suffix("-----")?;
+    let after = pem[end + END.len()..].strip_prefix(label)?;
+    if !split_line(after.strip_prefix("-----")?).0.is_empty() {
+        return None;
+    }
+
+    // Each line with a colon is a header, up to the first one without. There the body starts,
+    // whether that line is blank or not.
+    let mut is_encrypted = false;
+    loop {
+        let (line, rest) = split_line(body);
+        let Some((name, value)) = line.split_once(':') else {
+            break;
+        };
+        if name.trim() == "Proc-Type" {
+            is_encrypted = value.contains("ENCRYPTED");
+        }
+        body = rest;
+    }
+    Some(Block {
+        label,
+        is_encrypted,
+        body,
+    })
+}
+
+/// The first line without its end and the blanks before that, and what follows it.
+fn split_line(text: &str) -> (&str, &str) {
+    let (line, rest) = match text.split_once('\n') {
+        Some((line, rest)) => (line.strip_suffix('\r').unwrap_or(line), rest),
+        None => (text, ""),
     };
-    let (first, rest) = pem[start + BEGIN.len()..].split_once('\n')?;
-    let label = first.trim_end().strip_suffix("-----")?;
-    let (text, after) = rest.split_once(&format!("\n-----END {label}-----"))?;
-    let ends_there = after.lines().next().unwrap_or("").trim().is_empty();
-    ends_there.then_some((label, text))
+    (line.trim_end_matches([' ', '\t']), rest)
 }
 
 /// Whether it is a DER sequence of exactly this length that starts with a version, as all these
@@ -77,18 +120,20 @@ fn openssh_fault(key: &[u8]) -> Option<&'static str> {
     let parts = || {
         let rest = key.strip_prefix(b"openssh-key-v1\0")?;
         let (cipher, rest) = split_part(rest)?;
-        let (_derivation, rest) = split_part(rest)?;
-        let (_options, rest) = split_part(rest)?;
+        let (derivation, rest) = split_part(rest)?;
+        let (options, rest) = split_part(rest)?;
         let (count, rest) = rest.split_first_chunk::<4>()?;
         let (public, rest) = split_part(rest)?;
         let (private, _) = split_part(rest)?;
         let is_one = u32::from_be_bytes(*count) == 1 && !public.is_empty() && !private.is_empty();
-        is_one.then_some(cipher)
+        is_one.then_some((cipher, derivation, options))
     };
     match parts() {
-        Some(b"none") => None,
-        Some(_) => Some(PASSPHRASE),
-        None => Some(UNUSABLE),
+        Some((b"none", b"none", b"")) => None,
+        Some((cipher, derivation, _)) if (cipher, derivation) != (b"none", b"none") => {
+            Some(PASSPHRASE)
+        }
+        _ => Some(UNUSABLE),
     }
 }
 
@@ -212,7 +257,9 @@ mod tests {
                     let crlf = private.replace("\r\n", "\n").replace('\n', "\r\n");
                     for private in [&private, &crlf] {
                         let fault = private_key_fault(private);
-                        if passphrase.is_empty() {
+                        if label.contains("DSA PRIVATE") && passphrase.is_empty() {
+                            assert_eq!(fault, Some(UNUSABLE), "Velociraptor can't read it");
+                        } else if passphrase.is_empty() {
                             assert_eq!(fault, None);
                         } else {
                             assert!(fault.unwrap().contains("passphrase"), "{fault:?}");

@@ -551,7 +551,11 @@ fn field_forms() {
 
 /// A made-up OpenSSH key in its binary form.
 fn openssh(cipher: &str, keys: u32) -> Vec<u8> {
-    let start = framed(&[cipher.as_bytes(), cipher.as_bytes(), b""]);
+    openssh_with(cipher, cipher, "", keys)
+}
+
+fn openssh_with(cipher: &str, derivation: &str, options: &str, keys: u32) -> Vec<u8> {
+    let start = framed(&[cipher, derivation, options].map(str::as_bytes));
     let end = framed(&[&key_blob("ssh-ed25519"), &[7; 136]]);
     [b"openssh-key-v1\0", &start[..], &keys.to_be_bytes(), &end].concat()
 }
@@ -570,12 +574,7 @@ fn private_key_forms() {
         // Some tools say more about the key first.
         format!("Bag Attributes\n    localKeyID: 01\n{}", private_key()),
     ];
-    for kind in [
-        "PRIVATE KEY",
-        "RSA PRIVATE KEY",
-        "EC PRIVATE KEY",
-        "DSA PRIVATE KEY",
-    ] {
+    for kind in ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"] {
         good.push(pem(kind, &der));
     }
     for value in good {
@@ -591,6 +590,7 @@ fn private_key_forms() {
         old.replace('\n', "\r\n"),
         old,
         pem(openssh_label, &openssh("aes256-ctr", 1)),
+        pem(openssh_label, &openssh_with("none", "bcrypt", "salt", 1)),
     ] {
         let mut args = complete(Destination::Sftp);
         args[2].1 = value;
@@ -635,13 +635,146 @@ fn private_key_forms() {
         pem(openssh_label, &der),
         pem(openssh_label, &cut(&openssh("none", 1))),
         pem(openssh_label, &openssh("none", 2)),
+        pem(openssh_label, &openssh_with("none", "none", "salt", 1)),
         pem(openssh_label, b"openssh-key-v1\0"),
+        // A line that is no base64 after a good one.
+        pem("PRIVATE KEY", &long).replacen("\nBwc", "\n!!!:garbage\nBwc", 1),
         // Labels that Velociraptor doesn't know.
+        pem("DSA PRIVATE KEY", &der),
         pem("MADE UP PRIVATE KEY", &der),
         pem("ANY PRIVATE KEY", &der),
     ] {
         assert_eq!(check(&value), BLOCKS, "{value}");
     }
+}
+
+/// A made-up key whose body has several lines.
+fn long_key() -> String {
+    let der = [&[0x30, 0x82, 1, 3, 2, 1, 0][..], &[7; 256]].concat();
+    pem("PRIVATE KEY", &der)
+}
+
+/// The key with this text put in as its line number `at`. Line 0 is the BEGIN line.
+fn with_line(at: usize, text: &str) -> String {
+    let key = long_key();
+    let mut lines: Vec<&str> = key.lines().collect();
+    lines.insert(at, text);
+    lines.join("\n") + "\n"
+}
+
+fn check_key(value: &str) -> Vec<bool> {
+    with_value(Destination::Sftp, "privatekey", value)
+}
+
+#[test]
+fn a_colon_line_within_the_body_is_refused() {
+    let end = long_key().lines().count() - 1;
+    for line in ["!!!:garbage", "Comment: late", ":"] {
+        for at in [2, 3, end] {
+            let key = with_line(at, line);
+            assert_eq!(check_key(&key), BLOCKS, "{key}");
+            assert_eq!(check_key(&key.replace('\n', "\r\n")), BLOCKS, "{key}");
+        }
+    }
+}
+
+#[test]
+fn headers_end_where_the_body_starts() {
+    for good in [
+        "Comment: x\n",
+        "Comment: x",
+        "Comment: x\nOther:y\n",
+        "Comment: x\nOther:y",
+        // Only a blank line.
+        "",
+        // The last one of a name counts.
+        "Proc-Type: 4,ENCRYPTED\nProc-Type: 4,CLEAR\n",
+        "Comment: ENCRYPTED",
+    ] {
+        let key = with_line(1, good);
+        assert_eq!(check_key(&key), FINE, "{key}");
+        assert_eq!(check_key(&key.replace('\n', "\r\n")), FINE, "{key}");
+    }
+    for bad in [
+        // A blank line starts the body.
+        "\nComment: x",
+        "Comment: x\n\nOther: y",
+        // A value goes on in the next line.
+        "Comment: x\n  more of it",
+    ] {
+        let key = with_line(1, bad);
+        assert_eq!(check_key(&key), BLOCKS, "{key}");
+    }
+    let begin = long_key().lines().next().unwrap().to_owned();
+    let end = begin.replace("BEGIN", "END");
+    assert_eq!(check_key(&format!("{begin}\nComment: x\n{end}\n")), BLOCKS);
+}
+
+#[test]
+fn encrypted_headers_are_named_with_and_without_the_blank_line() {
+    for headers in [
+        "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n",
+        "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00",
+        " Proc-Type : 4,ENCRYPTED\n",
+    ] {
+        let mut args = complete(Destination::Sftp);
+        args[2].1 = with_line(1, headers);
+        let (before, s) = switched(Destination::Sftp, &args);
+        let found = found(&s, &before, Field::Upload("privatekey"));
+        assert!(
+            matches!(&found[..], [(true, text)] if text.contains("passphrase")),
+            "{headers}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn text_around_the_key_is_ignored() {
+    let key = long_key();
+    let begin = key.lines().next().unwrap();
+    for good in [
+        format!("some text\nwith: a colon\n\n{key}"),
+        format!("{key}some text\nwith: a colon\n"),
+        // A BEGIN line without its end.
+        format!("{begin}\n{key}"),
+        format!("{key}{begin}\n"),
+        key.replace("-----\n", "----- \t\n"),
+    ] {
+        assert_eq!(check_key(&good), FINE, "{good}");
+        assert_eq!(check_key(&good.replace('\n', "\r\n")), FINE, "{good}");
+    }
+    for bad in [
+        format!("some text {key}"),
+        format!("{} x\n", key.trim_end()),
+        key.replacen("-----\n", "----- x\n", 1),
+        // Without a line feed, the carriage return is no part of a line end.
+        format!("{}\r", key.trim_end()),
+    ] {
+        assert_eq!(check_key(&bad), BLOCKS, "{bad:?}");
+    }
+}
+
+#[test]
+fn only_blanks_and_line_ends_may_break_up_the_body() {
+    let key = long_key();
+    for (gap, expected) in [
+        (" ", FINE),
+        ("\t", FINE),
+        ("\r", FINE),
+        ("\n\n", FINE),
+        ("\u{b}", BLOCKS),
+        ("\u{c}", BLOCKS),
+        ("\u{a0}", BLOCKS),
+        ("-", BLOCKS),
+    ] {
+        let value = key.replacen("BwcHBwcH", &format!("BwcH{gap}BwcH"), 1);
+        assert_ne!(value, key);
+        assert_eq!(check_key(&value), expected, "{gap:?}");
+    }
+    // Go doesn't mind the bits that are left over.
+    let value = key.replace("c=\n", "d=\n");
+    assert_ne!(value, key);
+    assert_eq!(check_key(&value), FINE);
 }
 
 #[test]
