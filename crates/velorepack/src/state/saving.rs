@@ -1,6 +1,7 @@
 //! Saving a new collector, and what must not happen meanwhile or without asking.
 
 use std::ffi::OsStr;
+use std::os::windows::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{AppContext as _, Context};
@@ -9,12 +10,11 @@ use velorepack_core::catalog::Catalog;
 use velorepack_core::save::{IfExists, Saved, suggested_name};
 use velorepack_core::settings::{Change, Settings, changes};
 use velorepack_core::upgrade::Severity;
-use windows_sys::Win32::Foundation::SYSTEMTIME;
-use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
 use super::base::Status;
 use super::{AppState, Screen};
 use crate::backend::Order;
+use crate::clock;
 
 /// What is shown over the window.
 pub enum Dialog {
@@ -22,11 +22,31 @@ pub enum Dialog {
     Review {
         choosing: bool,
     },
+    /// Whether to replace a file. Only the answer to this counts, not that to Windows, which may
+    /// not have asked.
+    Replace(Replace),
     Saving,
     Saved(Saved),
     Failed(String),
     /// Whether to give up unsaved changes.
     Unsaved(Next),
+}
+
+pub struct Replace {
+    pub dest: PathBuf,
+    pub found: Found,
+    /// Whether the file is no longer the one that the user was asked about before.
+    pub changed: bool,
+    /// Whether the user has agreed and the file is being looked at again.
+    pub looking: bool,
+}
+
+/// What tells the user, and the app, which file is at a path.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Found {
+    pub size: u64,
+    /// As Windows keeps it, in units of 100 ns.
+    pub modified: u64,
 }
 
 /// What the user wanted when there were unsaved changes.
@@ -122,11 +142,16 @@ impl AppState {
         self.ready_to_save() && matches!(self.dialog, Some(Dialog::Review { choosing: false }))
     }
 
-    /// Whether a save is running or Windows is asking for the file name. Nothing else may start.
+    /// Whether a save is running or about to start, or Windows is asking for the file name. Nothing
+    /// else may start.
     pub fn busy(&self) -> bool {
         matches!(
             self.dialog,
-            Some(Dialog::Review { choosing: true } | Dialog::Saving)
+            Some(
+                Dialog::Review { choosing: true }
+                    | Dialog::Replace(Replace { looking: true, .. })
+                    | Dialog::Saving
+            )
         )
     }
 
@@ -143,54 +168,106 @@ impl AppState {
         let Some(doc) = self.doc.as_ref().filter(|_| self.can_choose_destination()) else {
             return;
         };
-        let folder = doc.path.parent().unwrap_or(Path::new("")).to_owned();
-        let name = suggested_name(&doc.path, local_time());
+        let source = doc.path.clone();
+        let folder = source.parent().unwrap_or(Path::new("")).to_owned();
+        let name = suggested_name(&source, clock::now());
         let answer = cx.prompt_for_new_path(&folder, Some(&name));
         self.dialog = Some(Dialog::Review { choosing: true });
         cx.spawn(async move |this, cx| {
             let chosen = match answer.await {
                 Ok(Ok(Some(path))) => {
                     // The disk may be slow to answer.
-                    let exists = cx.background_spawn(async move {
-                        let exists = std::fs::symlink_metadata(&path).is_ok();
-                        destination(&path, exists)
+                    let looked = cx.background_spawn(async move {
+                        let dest = as_exe(&path);
+                        // Core refuses to replace the opened collector, so don't offer it.
+                        let found = look(&dest).filter(|_| dest != source);
+                        (dest, found)
                     });
-                    Ok(Some(exists.await))
+                    Ok(Some(looked.await))
                 }
                 Ok(Ok(None)) | Err(_) => Ok(None),
                 Ok(Err(error)) => Err(format!("Windows can't show the file dialog: {error}")),
             };
             let _ = this.update(cx, |app, cx| {
-                app.destination_chosen(chosen, cx);
+                match chosen {
+                    Ok(Some((dest, Some(found)))) => app.ask_to_replace(dest, found, false),
+                    Ok(Some((dest, None))) => app.save_to(dest, IfExists::Refuse, cx),
+                    Ok(None) => app.back_to_review(),
+                    Err(error) => app.dialog = Some(Dialog::Failed(error)),
+                }
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn destination_chosen(
-        &mut self,
-        chosen: Result<Option<(PathBuf, IfExists)>, String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.dialog = match &chosen {
-            Err(error) => Some(Dialog::Failed(error.clone())),
-            // The base exe may have been found damaged meanwhile.
-            Ok(_) if self.obstacle().is_some() => None,
-            Ok(_) => Some(Dialog::Review { choosing: false }),
+    /// Shows what a save would do again, or why there can't be one any more.
+    fn back_to_review(&mut self) {
+        // The base exe may have been found damaged meanwhile.
+        self.dialog = match self.obstacle() {
+            Some(_) => None,
+            None => Some(Dialog::Review { choosing: false }),
         };
-        if let Ok(Some((dest, if_exists))) = chosen {
-            self.save_to(dest, if_exists, cx);
+        if self.obstacle() == Some(Obstacle::NoBase) {
+            self.show_base_setup();
         }
     }
 
-    fn save_to(&mut self, dest: PathBuf, if_exists: IfExists, cx: &mut Context<Self>) {
-        let (Some(doc), Some(backend)) = (&self.doc, &self.backend) else {
+    fn ask_to_replace(&mut self, dest: PathBuf, found: Found, changed: bool) {
+        self.back_to_review();
+        if self.dialog.is_some() {
+            self.dialog = Some(Dialog::Replace(Replace {
+                dest,
+                found,
+                changed,
+                looking: false,
+            }));
+        }
+    }
+
+    /// Replaces the file that the question is about, provided that it is still the same one.
+    pub fn replace(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Replace(asked)) = &mut self.dialog else {
             return;
         };
+        if asked.looking {
+            return;
+        }
+        asked.looking = true;
+        let (dest, agreed) = (asked.dest.clone(), asked.found);
+        let path = dest.clone();
+        let look = cx.background_spawn(async move { look(&path) });
+        cx.spawn(async move |this, cx| {
+            let found = look.await;
+            let _ = this.update(cx, |app, cx| {
+                match found {
+                    Some(found) if found == agreed => app.save_to(dest, IfExists::Replace, cx),
+                    Some(found) => app.ask_to_replace(dest, found, true),
+                    None => app.save_to(dest, IfExists::Refuse, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Lets Windows ask for the file name again instead of replacing a file.
+    pub fn choose_another_name(&mut self, cx: &mut Context<Self>) {
+        if let Some(Dialog::Replace(Replace { looking: false, .. })) = self.dialog {
+            self.back_to_review();
+            self.choose_destination(cx);
+        }
+    }
+
+    /// Saves, unless something prevents it by now.
+    fn save_to(&mut self, dest: PathBuf, if_exists: IfExists, cx: &mut Context<Self>) {
+        self.back_to_review();
         if !self.can_choose_destination() {
             return;
         }
+        let (Some(doc), Some(backend)) = (&self.doc, &self.backend) else {
+            return;
+        };
         let settings = doc.now.clone();
         let save = cx.background_spawn(backend.save(Order {
             config: doc.opened.config.clone(),
@@ -204,12 +281,26 @@ impl AppState {
         self.dialog = Some(Dialog::Saving);
         cx.spawn(async move |this, cx| {
             let result = save.await;
+            // A file that appeared while the save was running.
+            let in_the_way = match &result {
+                Err(Error::OutputExists { path }) => {
+                    let path = path.clone();
+                    let looked = cx.background_spawn(async move { (look(&path), path) });
+                    let (found, path) = looked.await;
+                    found.map(|found| (path, found))
+                }
+                _ => None,
+            };
             let _ = this.update(cx, |app, cx| {
-                let failed = result.is_err();
-                app.save_finished(settings, result);
-                if failed {
-                    // The base exe may be the cause, whatever the message is about.
-                    app.check_base(cx);
+                if let Some((path, found)) = in_the_way {
+                    app.ask_to_replace(path, found, false);
+                } else {
+                    let failed = result.is_err();
+                    app.save_finished(settings, result);
+                    if failed {
+                        // The base exe may be the cause, whatever the message is about.
+                        app.check_base(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -235,8 +326,12 @@ impl AppState {
     }
 
     pub fn close_dialog(&mut self) {
-        if !self.busy() {
-            self.dialog = None;
+        if self.busy() {
+            return;
+        }
+        match self.dialog {
+            Some(Dialog::Replace(_)) => self.back_to_review(),
+            _ => self.dialog = None,
         }
     }
 
@@ -268,34 +363,25 @@ impl AppState {
     }
 }
 
-/// The file to write for a name chosen in the Windows dialog, and what the user agreed to. Windows
-/// has asked about replacing a file of the chosen name, but not about one with `.exe` added.
-fn destination(chosen: &Path, exists: bool) -> (PathBuf, IfExists) {
+/// The file to write for a name chosen in the Windows dialog, which doesn't add the extension.
+fn as_exe(chosen: &Path) -> PathBuf {
     let is_exe = |extension: &OsStr| extension.eq_ignore_ascii_case("exe");
-    if !chosen.extension().is_some_and(is_exe) {
-        let mut name = chosen.as_os_str().to_owned();
-        name.push(".exe");
-        return (name.into(), IfExists::Refuse);
+    if chosen.extension().is_some_and(is_exe) {
+        return chosen.into();
     }
-    let if_exists = match exists {
-        true => IfExists::Replace,
-        false => IfExists::Refuse,
-    };
-    (chosen.into(), if_exists)
+    let mut name = chosen.as_os_str().to_owned();
+    name.push(".exe");
+    name.into()
 }
 
-/// The year, month, day, hour and minute on the user's clock.
-fn local_time() -> (i32, u8, u8, u8, u8) {
-    let mut now = SYSTEMTIME::default();
-    // SAFETY: the pointer is valid for the whole call, which only writes a SYSTEMTIME to it.
-    unsafe { GetLocalTime(&raw mut now) };
-    (
-        now.wYear.into(),
-        now.wMonth as u8,
-        now.wDay as u8,
-        now.wHour as u8,
-        now.wMinute as u8,
-    )
+/// The file at `path`, if there is one that could be replaced. If that can't be told, a save finds
+/// out what is wrong, and it replaces nothing without consent.
+fn look(path: &Path) -> Option<Found> {
+    let file = std::fs::symlink_metadata(path).ok()?;
+    (!file.is_dir()).then(|| Found {
+        size: file.file_size(),
+        modified: file.last_write_time(),
+    })
 }
 
 #[cfg(test)]
@@ -303,19 +389,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_name_that_was_asked_about_is_replaced() {
-        for (chosen, exists, path, if_exists) in [
-            (r"D:\a.exe", true, r"D:\a.exe", IfExists::Replace),
-            (r"D:\a.EXE", false, r"D:\a.EXE", IfExists::Refuse),
-            // Windows asked about `a`, not about `a.exe`.
-            (r"D:\a", true, r"D:\a.exe", IfExists::Refuse),
-            (r"D:\Case.v1", false, r"D:\Case.v1.exe", IfExists::Refuse),
+    fn the_new_collector_is_always_an_exe() {
+        for (chosen, path) in [
+            (r"D:\a.exe", r"D:\a.exe"),
+            (r"D:\a.EXE", r"D:\a.EXE"),
+            (r"D:\a", r"D:\a.exe"),
+            (r"D:\Case.v1", r"D:\Case.v1.exe"),
         ] {
-            assert_eq!(
-                destination(Path::new(chosen), exists),
-                (path.into(), if_exists),
-                "{chosen}"
-            );
+            assert_eq!(as_exe(Path::new(chosen)), Path::new(path));
         }
     }
 }

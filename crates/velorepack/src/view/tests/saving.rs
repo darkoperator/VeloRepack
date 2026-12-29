@@ -44,6 +44,8 @@ struct Parts {
     error: Option<Error>,
     /// Holds back saves, downloads and imports.
     gate: Option<PendingRead>,
+    /// Hold back the checks, one each. What a check finds is settled when it starts.
+    slow_checks: Vec<PendingRead>,
     /// Holds back the estimates, one each.
     slow_estimates: Vec<PendingRead>,
     estimates: usize,
@@ -68,6 +70,7 @@ impl World {
             room: ROOM,
             error: None,
             gate: None,
+            slow_checks: Vec::new(),
             slow_estimates: Vec::new(),
             estimates: 0,
             saves: Vec::new(),
@@ -87,6 +90,13 @@ impl World {
         gate
     }
 
+    /// Makes the next check wait.
+    fn hold_check(&self) -> PendingRead {
+        let gate = PendingRead::default();
+        self.set(|parts| parts.slow_checks.push(gate.clone()));
+        gate
+    }
+
     async fn turn(&self) -> Result<(), Error> {
         let gate = self.set(|parts| parts.gate.clone());
         if let Some(gate) = gate {
@@ -98,9 +108,15 @@ impl World {
 
 impl Backend for World {
     fn ready(&self) -> Job<bool> {
-        let world = self.clone();
+        let (stored, slow) = self.set(|parts| {
+            let slow = (!parts.slow_checks.is_empty()).then(|| parts.slow_checks.remove(0));
+            (parts.stored, slow)
+        });
         Box::pin(async move {
-            match world.set(|parts| parts.stored) {
+            if let Some(slow) = slow {
+                slow.released().await;
+            }
+            match stored {
                 Stored::Good => Ok(true),
                 Stored::Nothing => Ok(false),
                 Stored::Tampered => Err(Error::BaseTampered),
@@ -692,29 +708,231 @@ fn a_replaced_file_that_is_still_there_is_named(cx: &mut TestAppContext) {
     assert!(ui.words("saved-previous").contains("D:\\old.previous"));
 }
 
+/// Goes through the Windows dialog with this file, which must exist, and ends at the question.
+fn asked_about(ui: &mut Ui, path: &Path) {
+    ui.save_as(path);
+    assert_eq!(ui.words("replace-path"), path.display().to_string());
+}
+
 #[gpui_kit::test]
-fn an_existing_file_is_replaced_only_if_the_user_chose_it(cx: &mut TestAppContext) {
+fn an_existing_file_is_replaced_only_after_the_apps_own_question(cx: &mut TestAppContext) {
     let (world, folder) = (World::with(Stored::Good), Folder::new());
     let mut ui = Ui::with_open(cx, &world, &folder);
-    let old = write(&folder.0, "old.exe", b"old");
-    ui.save_as(&old);
-    assert!(ui.there("saved-path"));
-    assert!(fs::read(&old).unwrap() != b"old");
+    ui.edit_temp("E:\\Temp");
+    let old = write(&folder.0, "old.exe", &[7; 1234]);
+    asked_about(&mut ui, &old);
+    let facts = ui.words("replace-facts");
+    assert!(facts.starts_with("1,234 bytes, changed 20"), "{facts}");
+    assert_eq!(
+        world.set(|parts| parts.saves.len()),
+        0,
+        "saved before asking"
+    );
+    // Pressing Enter without looking replaces nothing.
+    ui.frame(|window, _| assert_eq!(window.find("replace-other").focused(), Some(true)));
+    ui.frame(|window, cx| window.press("enter", cx));
+    ui.settle();
+    assert_eq!(fs::read(&old).unwrap(), [7; 1234]);
+    assert!(ui.cx.did_prompt_for_new_path(), "Enter means another name");
+    ui.cx.simulate_new_path_selection(|_| None);
+    ui.settle();
+    ui.click("save-cancel");
+
+    asked_about(&mut ui, &old);
+    ui.click("replace-confirm");
+    ui.settle();
+    assert_eq!(ui.words("saved-path"), old.display().to_string());
+    assert!(fs::read(&old).unwrap() != [7; 1234]);
     ui.click("dialog-close");
 
-    // One that turns up while the save is running was never agreed to.
+    // The answer was for that one attempt.
+    asked_about(&mut ui, &old);
+    assert_eq!(
+        world.set(|parts| parts.saves.clone()),
+        [(old, IfExists::Replace)]
+    );
+}
+
+/// Windows found the name unused, so it asked nothing.
+#[gpui_kit::test]
+fn a_file_created_right_after_the_windows_dialog_is_not_replaced(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    let path = folder.path("new.exe");
+    ui.click("save");
+    ui.click("save-confirm");
+    ui.cx.simulate_new_path_selection(|_| Some(path.clone()));
+    // Nothing has run since the answer.
+    fs::write(&path, "theirs").unwrap();
+    ui.settle();
+    assert_eq!(fs::read(&path).unwrap(), b"theirs");
+    assert!(ui.there("replace-confirm"));
+    assert_eq!(world.set(|parts| parts.saves.len()), 0);
+}
+
+#[gpui_kit::test]
+fn a_file_that_appears_during_the_save_is_asked_about(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    ui.edit_temp("E:\\Temp");
+    ui.notes(vec![note("one", Severity::Acknowledge, "First.")]);
+    ui.state(|app| app.acknowledge("one", true));
     let gate = world.hold();
     let late = folder.path("late.exe");
     ui.save_as(&late);
     fs::write(&late, "late").unwrap();
     ui.finish(&gate);
+    ui.settle();
     assert_eq!(fs::read(&late).unwrap(), b"late");
-    let error = ui.words("save-error");
-    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(ui.words("replace-path"), late.display().to_string());
+    assert!(ui.unsaved());
+
+    ui.click("replace-confirm");
+    ui.settle();
+    assert!(ui.there("saved-path") && !ui.unsaved());
     assert_eq!(
         world.set(|parts| parts.saves.clone()),
-        [(old, IfExists::Replace), (late, IfExists::Refuse)]
+        [(late.clone(), IfExists::Refuse), (late, IfExists::Replace)]
     );
+}
+
+#[gpui_kit::test]
+fn a_file_that_changed_since_the_question_is_asked_about_again(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    let old = write(&folder.0, "old.exe", b"old");
+    asked_about(&mut ui, &old);
+    assert!(!ui.there("replace-changed"));
+    fs::write(&old, "newer").unwrap();
+    ui.click("replace-confirm");
+    ui.settle();
+    assert!(ui.words("replace-facts").starts_with("5 bytes, "));
+    assert!(ui.there("replace-changed"));
+
+    // The same size, but another time.
+    let file = fs::File::options().write(true).open(&old).unwrap();
+    let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    file.set_modified(hour_ago).unwrap();
+    drop(file);
+    ui.click("replace-confirm");
+    ui.settle();
+    assert!(ui.there("replace-confirm"));
+    assert_eq!(fs::read(&old).unwrap(), b"newer");
+    assert_eq!(world.set(|parts| parts.saves.len()), 0);
+
+    // Without the file there is nothing to replace, and nothing that may be replaced.
+    fs::remove_file(&old).unwrap();
+    ui.click("replace-confirm");
+    ui.settle();
+    assert!(ui.there("saved-path"));
+    assert_eq!(
+        world.set(|parts| parts.saves.clone()),
+        [(old, IfExists::Refuse)]
+    );
+}
+
+#[gpui_kit::test]
+fn another_name_can_be_chosen_instead_of_replacing(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    ui.edit_temp("E:\\Temp");
+    ui.notes(vec![note("one", Severity::Acknowledge, "First.")]);
+    ui.state(|app| app.acknowledge("one", true));
+    // Windows asked about `old`, and the app adds `.exe`.
+    let old = write(&folder.0, "old.exe", b"old");
+    ui.save_as(&folder.path("old"));
+    assert_eq!(ui.words("replace-path"), old.display().to_string());
+
+    // Escape goes back to the overview.
+    ui.frame(|window, cx| window.press("escape", cx));
+    assert_eq!(ui.checked("ack:one"), Some(true));
+    assert!(!ui.disabled("save-confirm"));
+    ui.click("save-cancel");
+
+    ui.save_as(&old);
+    ui.click("replace-other");
+    let new = folder.path("new.exe");
+    ui.cx.simulate_new_path_selection(|_| Some(new.clone()));
+    ui.settle();
+    assert_eq!(ui.words("saved-path"), new.display().to_string());
+    assert_eq!(ui.settings().temp_folder, "E:\\Temp");
+    assert_eq!(fs::read(&old).unwrap(), b"old");
+    assert_eq!(
+        world.set(|parts| parts.saves.clone()),
+        [(new, IfExists::Refuse)]
+    );
+}
+
+#[gpui_kit::test]
+fn an_old_check_does_not_undo_an_import(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Tampered), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    ui.click("base-setup");
+    let old = world.hold_check();
+    ui.click("base-check");
+    ui.click("import");
+    ui.cx
+        .simulate_path_prompt_response(|_| Some(vec!["velociraptor.exe".into()]));
+    ui.settle();
+    assert!(!ui.disabled("save"));
+    let usage = ui.words("footer-status");
+    ui.finish(&old);
+    ui.settle();
+    assert!(!ui.there("download") && !ui.disabled("save"));
+    assert_eq!(ui.words("footer-status"), usage);
+}
+
+/// What a check would have found counts again if the import that replaced it fails.
+#[gpui_kit::test]
+fn a_failed_import_checks_again_if_it_interrupted_a_check(cx: &mut TestAppContext) {
+    let world = World::with(Stored::Tampered);
+    let mut ui = Ui::started(cx, &world);
+    world.set(|parts| parts.stored = Stored::Good);
+    let _never = world.hold_check();
+    ui.click("base-check");
+    world.set(|parts| parts.error = Some(Error::NotOfficialBase));
+    ui.click("import");
+    ui.cx
+        .simulate_path_prompt_response(|_| Some(vec!["other.exe".into()]));
+    ui.settle();
+    assert!(
+        ui.app
+            .read_with(ui.cx, |app, _| app.base.status == Status::Ready)
+    );
+}
+
+#[gpui_kit::test]
+fn the_latest_check_counts(cx: &mut TestAppContext) {
+    let world = World::with(Stored::Tampered);
+    let mut ui = Ui::started(cx, &world);
+    let old = world.hold_check();
+    ui.click("base-check");
+    world.set(|parts| parts.stored = Stored::Good);
+    ui.click("base-check");
+    ui.settle();
+    assert!(ui.there("open") && !ui.there("download"));
+    ui.finish(&old);
+    ui.settle();
+    assert!(ui.there("open") && !ui.there("download"));
+}
+
+/// The base was found damaged while an older check that had found it good was still under way.
+#[gpui_kit::test]
+fn an_old_check_does_not_hide_later_damage(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    let old = world.hold_check();
+    ui.app.update(ui.cx, |app, cx| app.check_base(cx));
+    ui.settle();
+    world.set(|parts| {
+        parts.stored = Stored::Tampered;
+        parts.error = Some(Error::BaseTampered);
+    });
+    ui.save_as(&folder.path("new.exe"));
+    assert_eq!(ui.words("base-reason"), TAMPERED);
+    ui.finish(&old);
+    ui.settle();
+    assert_eq!(ui.words("base-reason"), TAMPERED);
 }
 
 #[gpui_kit::test]

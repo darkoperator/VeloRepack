@@ -60,22 +60,31 @@ pub struct Base {
     pub work: Option<Work>,
     /// Why the last download or import failed.
     pub error: Option<String>,
+    /// The download or import.
     task: Option<Task<()>>,
+    /// Passes on how far the download is.
+    progress: Option<Task<()>>,
+    /// The check under way. Dropping it discards what it finds.
+    check: Option<Task<()>>,
 }
 
 impl AppState {
-    /// Looks in the background whether the base exe is there and unchanged.
+    /// Looks in the background whether the base exe is there and unchanged. Only the last check
+    /// counts, and none that began before the exe was replaced or found damaged.
     pub fn check_base(&mut self, cx: &mut Context<Self>) {
         let Some(backend) = &self.backend else { return };
+        if self.base.work.is_some() {
+            return;
+        }
         let ready = cx.background_spawn(backend.ready());
-        cx.spawn(async move |this, cx| {
+        self.base.check = Some(cx.spawn(async move |this, cx| {
             let ready = ready.await;
             let _ = this.update(cx, |app, cx| {
+                app.base.check = None;
                 app.base_checked(ready);
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn base_checked(&mut self, ready: Result<bool, Error>) {
@@ -96,8 +105,11 @@ impl AppState {
     pub(super) fn base_lost(&mut self, reason: Option<String>) {
         let was_ready = self.base.status == Status::Ready;
         self.base.status = Status::Missing(reason);
+        self.base.check = None;
         self.space = Space::default();
-        if let Some(Dialog::Review { choosing: false }) = self.dialog {
+        if !self.busy()
+            && let Some(Dialog::Review { .. } | Dialog::Replace(_)) = self.dialog
+        {
             self.dialog = None;
         }
         let at_start = matches!(self.screen, Screen::Welcome) && self.error.is_none();
@@ -135,7 +147,7 @@ impl AppState {
         };
         let job = backend.download(Box::new(progress), download.cancel.clone());
         self.get_base(Work::Downloading(download), job, cx);
-        cx.spawn(async move |this, cx| {
+        self.base.progress = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(REFRESH).await;
                 // The job holds the other end until it has finished.
@@ -154,8 +166,7 @@ impl AppState {
                     return;
                 }
             }
-        })
-        .detach();
+        }));
     }
 
     fn download_progress(&mut self, (done, total): (u64, Option<u64>)) -> bool {
@@ -192,15 +203,22 @@ impl AppState {
     fn get_base(&mut self, work: Work, job: Job<()>, cx: &mut Context<Self>) {
         self.base.work = Some(work);
         self.base.error = None;
+        // It may have looked at the exe that this replaces.
+        let interrupted = self.base.check.take().is_some();
         let job = cx.background_spawn(job);
         self.base.task = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |app, cx| {
                 app.base.work = None;
+                app.base.progress = None;
+                let failed = result.is_err();
                 match result {
                     Ok(()) => app.base_ready(),
                     Err(Error::Cancelled) => {}
                     Err(error) => app.base.error = Some(explain(&error)),
+                }
+                if failed && interrupted {
+                    app.check_base(cx);
                 }
                 cx.notify();
             });

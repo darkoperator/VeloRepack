@@ -20,9 +20,10 @@ use velorepack_core::upgrade::Severity;
 
 use super::section::{check, muted};
 use super::upload::destination_title;
-use super::{Tone, banner, message, text};
+use super::{Tone, banner, grouped, message, text};
+use crate::clock;
 use crate::state::AppState;
-use crate::state::saving::{Dialog, Next};
+use crate::state::saving::{Dialog, Next, Replace};
 
 const SIGNATURE: &str = "Repacking breaks Rapid7's signature on the exe. Antivirus or application \
                          control may warn about the new collector or block it.";
@@ -32,6 +33,8 @@ const TEST_IT: &str = "Test this collector before you rely on it. Don't run it o
 /// Where the keyboard goes while a dialog is shown, and where it was before.
 pub struct DialogFocus {
     focus: FocusHandle,
+    /// The button that Enter presses, in a dialog that has one.
+    safe: FocusHandle,
     previous: Option<FocusHandle>,
     shown: Discriminant<Dialog>,
     scroll: ScrollHandle,
@@ -56,9 +59,14 @@ impl AppState {
             Some(before) => before.previous,
             None => window.focused(cx),
         };
-        focus.focus(window, cx);
+        let safe = cx.focus_handle();
+        match self.dialog {
+            Some(Dialog::Replace(_)) => safe.focus(window, cx),
+            _ => focus.focus(window, cx),
+        }
         self.dialog_focus = Some(DialogFocus {
             focus,
+            safe,
             previous,
             shown,
             scroll: ScrollHandle::new(),
@@ -73,6 +81,11 @@ impl AppState {
                 "Save a new collector",
                 self.review_body(cx),
                 self.review_buttons(*choosing, cx),
+            ),
+            Dialog::Replace(asked) => (
+                "Replace this file?",
+                replace_body(asked, cx),
+                replace_buttons(asked, &focus.safe, cx),
             ),
             Dialog::Saving => (
                 "Saving",
@@ -273,6 +286,58 @@ fn close_button(label: &'static str, cx: &mut Context<AppState>) -> Button {
             this.close_dialog();
             cx.notify();
         }))
+}
+
+fn replace_body(asked: &Replace, cx: &App) -> Div {
+    let path = asked.dest.display().to_string();
+    let time = clock::show(asked.found.modified);
+    let facts = format!(
+        "{} bytes, changed {}",
+        grouped(asked.found.size),
+        time.unwrap_or_else(|| "at an unknown time".into())
+    );
+    v_flex()
+        .gap_4()
+        .when(asked.changed, |this| {
+            let text = "The file has changed since you were asked. This is what is there now.";
+            this.child(message("replace-changed", Tone::Warning, text, cx))
+        })
+        .child(
+            v_flex()
+                .gap_1()
+                .child(text("replace-path", path.into()))
+                .child(
+                    text("replace-facts", facts.into())
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground),
+                ),
+        )
+        .child("The new collector takes its place, and the file that is there now is deleted.")
+}
+
+fn replace_buttons(asked: &Replace, safe: &FocusHandle, cx: &mut Context<AppState>) -> Div {
+    buttons()
+        .child(
+            Button::new("replace-confirm")
+                .danger()
+                .label("Replace")
+                .disabled(asked.looking)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.replace(cx);
+                    cx.notify();
+                })),
+        )
+        .child(
+            Button::new("replace-other")
+                .primary()
+                .track_focus(safe)
+                .label("Choose another name")
+                .disabled(asked.looking)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.choose_another_name(cx);
+                    cx.notify();
+                })),
+        )
 }
 
 fn saved_body(saved: &Saved, cx: &App) -> Div {

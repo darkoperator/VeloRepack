@@ -1,6 +1,7 @@
 //! Shows a Velociraptor offline collector's settings, changes them and saves a new collector.
 
 mod backend;
+mod clock;
 mod state;
 mod view;
 

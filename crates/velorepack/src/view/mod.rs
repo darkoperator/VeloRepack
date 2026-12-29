@@ -246,7 +246,7 @@ impl AppState {
 }
 
 /// `79,560` for 79560.
-fn grouped(n: usize) -> String {
+fn grouped(n: impl ToString) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, digit) in digits.chars().enumerate() {
