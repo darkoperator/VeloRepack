@@ -10,7 +10,7 @@ use windows_sys::Win32::Security::Cryptography::{
     CertGetPublicKeyLength, CertVerifyTimeValidity, X509_ASN_ENCODING,
 };
 
-use super::pem::{decoded, der_sequence, first_block, is_der, is_der_extension};
+use super::pem::{decoded, der_sequence, first_block, is_der, is_der_names};
 
 /// Below some 1440 bits the password doesn't fit. 2048 is the smallest size in general use.
 const MIN_BITS: u32 = 2048;
@@ -116,9 +116,13 @@ impl Context {
         let has_sound_extensions = extensions.iter().all(|extension| {
             // SAFETY: Windows ends the text with a zero.
             let kind = unsafe { std::ffi::CStr::from_ptr(extension.pszObjId.cast()) };
-            let is_standard =
-                kind.to_bytes().starts_with(b"2.5.29.") || kind == c"1.3.6.1.5.5.7.1.1";
-            !is_standard || is_der_extension(bytes(extension.Value.pbData, extension.Value.cbData))
+            let value = bytes(extension.Value.pbData, extension.Value.cbData);
+            match kind.to_bytes() {
+                // The other names of the subject.
+                b"2.5.29.17" => is_der_names(value),
+                b"1.3.6.1.5.5.7.1.1" => is_der(value),
+                kind => !kind.starts_with(b"2.5.29.") || is_der(value),
+            }
         });
         // Windows turns the number around, so its sign is in the last byte.
         let serial = bytes(info.SerialNumber.pbData, info.SerialNumber.cbData);
@@ -290,6 +294,11 @@ mod tests {
                 "long tag in a name",
                 with_long_tag(&extension[..4], extension[4]),
                 true,
+            ),
+            (
+                "extension that is no DER",
+                changed(&[0x30, 3, 1, 1, 0xff], &[0x1f]),
+                false,
             ),
             (
                 "the same in an extension",

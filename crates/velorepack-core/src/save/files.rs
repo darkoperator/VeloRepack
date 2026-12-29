@@ -174,16 +174,15 @@ fn set_aside(
 /// Removes the second name of the file at `dest`, which was not touched. If another file is there
 /// by now, the second name is the only one left, and stays.
 fn drop_second_name(previous: PathBuf, dest: &Path, cause: Error) -> Error {
-    let is_second = Existing::at(dest).is_some_and(|file| Some(file) == Existing::at(&previous));
-    let is_gone = if is_second {
-        match patiently(|| fs::remove_file(&previous)) {
-            Ok(()) => true,
-            Err(e) => e.kind() == ErrorKind::NotFound,
+    // Each attempt looks again.
+    let removed = patiently(|| {
+        let file = Existing::at(&previous);
+        if file.is_some() && file != Existing::at(dest) {
+            return Err(ErrorKind::Other.into());
         }
-    } else {
-        fs::symlink_metadata(&previous).is_err_and(|e| e.kind() == ErrorKind::NotFound)
-    };
-    if is_gone {
+        fs::remove_file(&previous)
+    });
+    if removed.map_or_else(|e| e.kind() == ErrorKind::NotFound, |()| true) {
         return cause;
     }
     Error::SecondName {

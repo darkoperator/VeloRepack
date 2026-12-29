@@ -82,17 +82,12 @@ pub(super) struct Der<'a> {
     pub rest: &'a [u8],
 }
 
-/// Whether the first byte says that the tag goes on in the next ones.
-fn has_long_tag(bytes: &[u8]) -> bool {
-    const LONG_TAG: u8 = 0x1f;
-    bytes.first().is_some_and(|tag| tag & LONG_TAG == LONG_TAG)
-}
-
 /// The value that `bytes` start with. Like Go, this refuses tags of more than one byte and lengths
 /// that are written longer than they need to be, which Windows accepts.
 pub(super) fn der_value(bytes: &[u8]) -> Option<Der<'_>> {
+    const LONG_TAG: u8 = 0x1f;
     let (&[tag, first], rest) = bytes.split_first_chunk::<2>()?;
-    if has_long_tag(bytes) {
+    if tag & LONG_TAG == LONG_TAG {
         return None;
     }
     let (len, rest) = match first {
@@ -123,30 +118,39 @@ pub(super) fn der_sequence(bytes: &[u8]) -> Option<&[u8]> {
 /// Whether `bytes` are DER values, one after another, with nothing but such values inside those
 /// that consist of others.
 pub(super) fn is_der(bytes: &[u8]) -> bool {
-    is_der_within(bytes, MAX_DEPTH, false)
+    is_der_within(bytes, MAX_DEPTH)
 }
 
-/// The same for the content of a certificate's extension. A name in there can hold values of any
-/// kind, which Go passes over, so one with a longer tag is no fault. What follows it in the same
-/// part is not looked at.
-pub(super) fn is_der_extension(bytes: &[u8]) -> bool {
-    is_der_within(bytes, MAX_DEPTH, true)
+/// Whether `bytes` are a list of names as certificates hold them. Go passes over what is inside a
+/// name of another kind, which can be anything.
+pub(super) fn is_der_names(bytes: &[u8]) -> bool {
+    const OTHER_NAME: u8 = 0xa0;
+    let Some(mut names) = der_sequence(bytes) else {
+        return false;
+    };
+    while !names.is_empty() {
+        let Some(name) = der_value(names) else {
+            return false;
+        };
+        let len = names.len() - name.rest.len();
+        if name.tag != OTHER_NAME && !is_der(&names[..len]) {
+            return false;
+        }
+        names = name.rest;
+    }
+    true
 }
 
 /// Deeper than any certificate.
 const MAX_DEPTH: u8 = 32;
 
-fn is_der_within(mut bytes: &[u8], depth: u8, allows_long_tags: bool) -> bool {
+fn is_der_within(mut bytes: &[u8], depth: u8) -> bool {
     const CONSTRUCTED: u8 = 0x20;
     while !bytes.is_empty() {
-        if allows_long_tags && has_long_tag(bytes) {
-            return true;
-        }
         let Some(value) = der_value(bytes) else {
             return false;
         };
-        if value.tag & CONSTRUCTED != 0
-            && (depth == 0 || !is_der_within(value.content, depth - 1, allows_long_tags))
+        if value.tag & CONSTRUCTED != 0 && (depth == 0 || !is_der_within(value.content, depth - 1))
         {
             return false;
         }
