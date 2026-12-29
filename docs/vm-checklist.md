@@ -322,7 +322,7 @@ Once `run.log` shows the `upload_smb` error, stop it with Ctrl+C.
 | What `run.log` gives as the reason (it should be the host key) | |
 | The zip is still in `C:\Run` and opens with the password | |
 
-Then enter each destination in the table of the README, with the date and the server software.
+Then enter each destination in the table of the [guide](GUIDE.md#warnings), with the date and the server software.
 
 ## Run 8: certificate (collector C)
 
