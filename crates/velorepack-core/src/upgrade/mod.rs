@@ -96,6 +96,7 @@ pub fn upgrade(
     if version.is_none_or(|v| v < cat.base_version()) {
         convert(&mut c, version, cat, &mut notes);
     }
+    block_double_preconditions(&c, cat, &mut notes);
     block_built_in_tools(&c, cat, &mut notes);
     note_size_filter(&c, &mut notes);
     (c, notes.0)
@@ -378,11 +379,7 @@ fn note_size_filter(c: &CollectorConfig, notes: &mut Notes) {
         .definition(TRIAGE)
         .map_or(&[][..], |def| list(def, "sources"));
     let filters = |vql: &str| {
-        let code: String = vql
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("--"))
-            .flat_map(str::split_whitespace)
-            .collect();
+        let code: String = without_comments_and_texts(vql).split_whitespace().collect();
         code.to_ascii_lowercase().contains("wheresize>0")
     };
     if sources
@@ -399,6 +396,62 @@ fn note_size_filter(c: &CollectorConfig, notes: &mut Notes) {
                  being written during the collection, such as active logs, may be skipped."
             ),
         );
+    }
+}
+
+/// VQL with a blank for each comment and an empty text for each text.
+fn without_comments_and_texts(vql: &str) -> String {
+    let mut code = String::new();
+    let mut rest = vql;
+    // What follows the first `end`, or nothing.
+    let after = |text: &'_ str, end: &str| text.find(end).map_or(text.len(), |at| at + end.len());
+    while let Some(next) = rest.chars().next() {
+        let skipped = if rest.starts_with("--") || rest.starts_with("//") {
+            code.push('\n');
+            after(rest, "\n")
+        } else if let Some(inner) = rest.strip_prefix("/*") {
+            code.push(' ');
+            2 + after(inner, "*/")
+        } else if let Some(inner) = rest.strip_prefix("'''") {
+            code.push_str("''");
+            3 + after(inner, "'''")
+        } else if matches!(next, '\'' | '"') {
+            code.push_str("''");
+            let mut escaped = false;
+            let end = rest[1..].find(|c| {
+                let is_end = c == next && !escaped;
+                escaped = c == '\\' && !escaped;
+                is_end
+            });
+            end.map_or(rest.len(), |at| at + 2)
+        } else {
+            code.push(next);
+            next.len_utf8()
+        };
+        rest = &rest[skipped..];
+    }
+    code
+}
+
+/// Velociraptor refuses to load such an artifact, and then the whole collector.
+fn block_double_preconditions(c: &CollectorConfig, cat: &Catalog, notes: &mut Notes) {
+    let has_one = |part: &Value| part["precondition"].as_str().is_some_and(|p| !p.is_empty());
+    for name in c.definition_names() {
+        let Some(def) = c.definition(&name) else {
+            continue;
+        };
+        if has_one(def) && list(def, "sources").iter().any(has_one) {
+            notes.add(
+                Severity::Block,
+                format!("two-preconditions:{name}"),
+                format!(
+                    "The artifact {name} has a precondition of its own and another one in a \
+                     source. Velociraptor {} refuses that, so this collector can't be saved. \
+                     Correct the artifact and build the collector again.",
+                    shown(cat.base_version())
+                ),
+            );
+        }
     }
 }
 

@@ -555,8 +555,12 @@ fn openssh(cipher: &str, keys: u32) -> Vec<u8> {
 }
 
 fn openssh_with(cipher: &str, derivation: &str, options: &str, keys: u32) -> Vec<u8> {
-    let start = framed(&[cipher, derivation, options].map(str::as_bytes));
-    let end = framed(&[&key_blob("ssh-ed25519"), &[7; 136]]);
+    openssh_of("ssh-ed25519", [cipher, derivation, options], keys)
+}
+
+fn openssh_of(kind: &str, encryption: [&str; 3], keys: u32) -> Vec<u8> {
+    let start = framed(&encryption.map(str::as_bytes));
+    let end = framed(&[&key_blob(kind), &[7; 136]]);
     [b"openssh-key-v1\0", &start[..], &keys.to_be_bytes(), &end].concat()
 }
 
@@ -641,6 +645,15 @@ fn private_key_forms() {
         pem("PRIVATE KEY", &long).replacen("\nBwc", "\n!!!:garbage\nBwc", 1),
         // Labels that Velociraptor doesn't know.
         pem("DSA PRIVATE KEY", &der),
+        // DSA again, in the two newer forms.
+        pem(
+            "PRIVATE KEY",
+            b"\x30\x0e\x02\x01\x00\x30\x09\x06\x07\x2a\x86\x48\xce\x38\x04\x01",
+        ),
+        pem(
+            openssh_label,
+            &openssh_of("ssh-dss", ["none", "none", ""], 1),
+        ),
         pem("MADE UP PRIVATE KEY", &der),
         pem("ANY PRIVATE KEY", &der),
     ] {

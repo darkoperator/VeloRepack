@@ -74,21 +74,65 @@ pub(super) fn decoded(block: &Block) -> Option<Vec<u8>> {
     GO_BASE64.decode(body).ok()
 }
 
-/// What is inside a DER sequence of exactly this length.
-pub(super) fn der_sequence(bytes: &[u8]) -> Option<&[u8]> {
-    const SEQUENCE: u8 = 0x30;
-    let (&[SEQUENCE, first], rest) = bytes.split_first_chunk::<2>()? else {
+/// One value in DER.
+pub(super) struct Der<'a> {
+    pub tag: u8,
+    pub content: &'a [u8],
+    /// What follows it.
+    pub rest: &'a [u8],
+}
+
+/// The value that `bytes` start with. Like Go, this refuses tags of more than one byte and lengths
+/// that are written longer than they need to be, which Windows accepts.
+pub(super) fn der_value(bytes: &[u8]) -> Option<Der<'_>> {
+    const LONG_TAG: u8 = 0x1f;
+    let (&[tag, first], rest) = bytes.split_first_chunk::<2>()?;
+    if tag & LONG_TAG == LONG_TAG {
         return None;
-    };
-    let (len, inner) = match first {
+    }
+    let (len, rest) = match first {
         0..=0x7f => (usize::from(first), rest),
         // The length follows in this many bytes. No key or certificate needs more.
         0x81..=0x83 => {
-            let (len, inner) = rest.split_at_checked(usize::from(first & 0x7f))?;
-            let len = len.iter().fold(0, |len, b| (len << 8) | usize::from(*b));
-            (len, inner)
+            let (digits, rest) = rest.split_at_checked(usize::from(first & 0x7f))?;
+            let len = digits.iter().fold(0, |len, b| (len << 8) | usize::from(*b));
+            if digits[0] == 0 || len < 0x80 {
+                return None;
+            }
+            (len, rest)
         }
         _ => return None,
     };
-    (inner.len() == len).then_some(inner)
+    let (content, rest) = rest.split_at_checked(len)?;
+    Some(Der { tag, content, rest })
+}
+
+/// What is inside a DER sequence of exactly this length.
+pub(super) fn der_sequence(bytes: &[u8]) -> Option<&[u8]> {
+    const SEQUENCE: u8 = 0x30;
+    der_value(bytes)
+        .filter(|value| value.tag == SEQUENCE && value.rest.is_empty())
+        .map(|value| value.content)
+}
+
+/// Whether `bytes` are DER values, one after another, with nothing but such values inside those
+/// that consist of others.
+pub(super) fn is_der(bytes: &[u8]) -> bool {
+    // Deeper than any certificate.
+    is_der_within(bytes, 32)
+}
+
+fn is_der_within(mut bytes: &[u8], depth: u8) -> bool {
+    const CONSTRUCTED: u8 = 0x20;
+    while !bytes.is_empty() {
+        let Some(value) = der_value(bytes) else {
+            return false;
+        };
+        if value.tag & CONSTRUCTED != 0 && (depth == 0 || !is_der_within(value.content, depth - 1))
+        {
+            return false;
+        }
+        bytes = value.rest;
+    }
+    true
 }

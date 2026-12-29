@@ -3,7 +3,7 @@
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 
-use super::super::pem::{decoded, der_sequence, first_block};
+use super::super::pem::{decoded, der_sequence, der_value, first_block};
 
 const NOT_A_KEY: &str = "This is not a private key in PEM format. It starts with \"-----BEGIN\" \
                          and \"PRIVATE KEY-----\".";
@@ -26,7 +26,7 @@ pub(super) fn private_key_fault(pem: &str) -> Option<&'static str> {
     match block.label {
         "OPENSSH PRIVATE KEY" => openssh_fault(&key),
         "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY" => {
-            (!is_der_key(&key)).then_some(UNUSABLE)
+            (!is_der_key(&key) || is_pkcs8_dsa(&key)).then_some(UNUSABLE)
         }
         _ => Some(UNUSABLE),
     }
@@ -39,6 +39,15 @@ fn is_der_key(key: &[u8]) -> bool {
     der_sequence(key).is_some_and(|inner| inner.first() == Some(&INTEGER))
 }
 
+/// Whether the algorithm after the version is DSA, which Velociraptor can't use.
+fn is_pkcs8_dsa(key: &[u8]) -> bool {
+    const DSA: &[u8] = b"\x06\x07\x2a\x86\x48\xce\x38\x04\x01";
+    der_sequence(key)
+        .and_then(der_value)
+        .and_then(|version| der_value(version.rest))
+        .is_some_and(|algorithm| algorithm.content.starts_with(DSA))
+}
+
 fn openssh_fault(key: &[u8]) -> Option<&'static str> {
     let parts = || {
         let rest = key.strip_prefix(b"openssh-key-v1\0")?;
@@ -49,11 +58,12 @@ fn openssh_fault(key: &[u8]) -> Option<&'static str> {
         let (public, rest) = split_part(rest)?;
         let (private, _) = split_part(rest)?;
         let is_one = u32::from_be_bytes(*count) == 1 && !public.is_empty() && !private.is_empty();
-        is_one.then_some((cipher, derivation, options))
+        let is_dsa = split_part(public).is_some_and(|(kind, _)| kind == b"ssh-dss");
+        is_one.then_some((cipher, derivation, options, is_dsa))
     };
     match parts() {
-        Some((b"none", b"none", b"")) => None,
-        Some((cipher, derivation, _)) if (cipher, derivation) != (b"none", b"none") => {
+        Some((b"none", b"none", b"", false)) => None,
+        Some((cipher, derivation, ..)) if (cipher, derivation) != (b"none", b"none") => {
             Some(PASSPHRASE)
         }
         _ => Some(UNUSABLE),
@@ -197,7 +207,7 @@ mod tests {
                     let crlf = private.replace("\r\n", "\n").replace('\n', "\r\n");
                     for private in [&private, &crlf] {
                         let fault = private_key_fault(private);
-                        if label.contains("DSA PRIVATE") && passphrase.is_empty() {
+                        if kind == "dsa" && passphrase.is_empty() {
                             assert_eq!(fault, Some(UNUSABLE), "Velociraptor can't read it");
                         } else if passphrase.is_empty() {
                             assert_eq!(fault, None);

@@ -276,6 +276,29 @@ fn a_kept_triage_definition_that_skips_open_files_is_noted() {
         for (source, query, noted) in [
             ("Uploads", "SELECT * FROM A where  Size>0 GROUP BY B", true),
             ("Uploads", "SELECT * FROM A\n-- WHERE Size > 0\n", false),
+            ("Uploads", "SELECT * FROM A\n// WHERE Size > 0\n", false),
+            ("Uploads", "SELECT * FROM A // WHERE Size > 0", false),
+            (
+                "Uploads",
+                "SELECT * FROM A /* it's\nWHERE Size > 0 */",
+                false,
+            ),
+            (
+                "Uploads",
+                "SELECT '//', \"\\\"--\" FROM A WHERE Size > 0",
+                true,
+            ),
+            (
+                "Uploads",
+                "SELECT '''it's -- ''' FROM A WHERE Size > 0",
+                true,
+            ),
+            (
+                "Uploads",
+                "SELECT * FROM A /* x */ WHERE /**/ Size > 0",
+                true,
+            ),
+            ("Uploads", "SELECT 'WHERE Size > 0' FROM A", false),
             ("Uploads", "SELECT * FROM A WHERE MaxFileSize > 0", false),
             ("Other", filter, false),
         ] {
@@ -308,6 +331,34 @@ fn triage_without_a_definition_gets_the_shipped_one() {
     });
     assert!(c.definition(TRIAGE) == Some(cat().triage()));
     assert!(has(&notes, &format!("missing-parameter:{TRIAGE}.Gone")));
+}
+
+/// Checked with the official exe, which refuses to load such an artifact.
+#[test]
+fn preconditions_at_both_levels_block() {
+    let blocks = |outer: Value, inner: Value| {
+        let (_, notes) = upgraded(|c| {
+            c.put_definition(
+                json!({"name": "Custom.P", "precondition": outer, "sources": [
+                {"query": "SELECT 1 FROM scope()"},
+                {"query": "SELECT 1 FROM scope()", "precondition": inner}]}),
+            );
+        });
+        let found = notes.iter().find(|n| n.id == "two-preconditions:Custom.P");
+        found.map(|note| {
+            assert_eq!(note.severity, Severity::Block);
+            assert!(note.text.contains("Custom.P"), "{}", note.text);
+        })
+    };
+    assert!(blocks(json!("SELECT SECRET1"), json!("SELECT SECRET2")).is_some());
+    for (outer, inner) in [
+        (json!("SELECT 1"), json!("")),
+        (json!(""), json!("SELECT 1")),
+        (json!("SELECT 1"), Value::Null),
+        (Value::Null, json!("SELECT 1")),
+    ] {
+        assert!(blocks(outer, inner).is_none());
+    }
 }
 
 #[test]

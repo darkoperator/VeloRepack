@@ -10,7 +10,7 @@ use windows_sys::Win32::Security::Cryptography::{
     CertGetPublicKeyLength, CertVerifyTimeValidity, X509_ASN_ENCODING,
 };
 
-use super::pem::{decoded, der_sequence, first_block};
+use super::pem::{decoded, der_sequence, first_block, is_der};
 
 /// Below some 1440 bits the password doesn't fit. 2048 is the smallest size in general use.
 const MIN_BITS: u32 = 2048;
@@ -58,8 +58,9 @@ fn first_certificate(mut pem: &str) -> Option<Vec<u8>> {
     loop {
         let block = first_block(pem)?;
         if block.label == "CERTIFICATE" {
-            // Windows doesn't mind what follows the certificate, but Go does.
-            return decoded(&block).filter(|der| der_sequence(der).is_some());
+            // Windows doesn't mind what follows the certificate or how lengths are written, but Go
+            // does.
+            return decoded(&block).filter(|der| der_sequence(der).is_some() && is_der(der));
         }
         pem = block.rest;
     }
@@ -93,11 +94,12 @@ impl Context {
                 .all(|(i, byte)| unsafe { *kind.add(i) } == *byte)
     }
 
-    /// Go refuses an RSA key whose algorithm lacks the empty parameters, and a serial number
-    /// below zero.
+    /// Go refuses an RSA key whose algorithm lacks the empty parameters or whose numbers are not
+    /// in DER, and a serial number below zero.
     fn suits_go(&self) -> bool {
         let info = self.info();
         let parameters = &info.SubjectPublicKeyInfo.Algorithm.Parameters;
+        let key = &info.SubjectPublicKeyInfo.PublicKey;
         // SAFETY: each pointer is valid for the length beside it as long as the context is, and
         // is not used if that is zero.
         let bytes = |data: *const u8, len: u32| match len {
@@ -107,6 +109,7 @@ impl Context {
         // Windows turns the number around, so its sign is in the last byte.
         let serial = bytes(info.SerialNumber.pbData, info.SerialNumber.cbData);
         bytes(parameters.pbData, parameters.cbData) == [5, 0]
+            && is_der(bytes(key.pbData, key.cbData))
             && serial.last().is_none_or(|byte| *byte < 0x80)
     }
 
@@ -154,6 +157,20 @@ mod tests {
     /// The algorithm of the key, without the parameters behind it.
     const RSA_KEY: &[u8] = b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01";
 
+    /// The good certificate with a needless zero ahead of the length of one part. `outer` are the
+    /// parts around it, which grow with it.
+    fn padded(outer: &[usize], part: usize) -> String {
+        let mut der = der(RSA_CERTIFICATE);
+        for at in outer {
+            assert_eq!(der[at + 1], 0x82);
+            let len = u16::from_be_bytes([der[at + 2], der[at + 3]]) + 1;
+            der[at + 2..at + 4].copy_from_slice(&len.to_be_bytes());
+        }
+        assert_eq!(der[part + 1], 0x82);
+        der.splice(part + 1..part + 2, [0x83, 0]);
+        pem("CERTIFICATE", &der)
+    }
+
     /// Certificates and whether `pk_encrypt` can use them.
     fn cases() -> Vec<(&'static str, String, bool)> {
         let good = der(RSA_CERTIFICATE);
@@ -164,6 +181,10 @@ mod tests {
             .position(|w| w == [0xa0, 3, 2, 1, 2])
             .unwrap()
             + 7;
+        // The whole, what is signed, the key with its algorithm, the bits of the key, and in those
+        // the sequence of its numbers.
+        let algorithm = good.windows(9).rposition(|w| w == RSA_KEY).unwrap();
+        let parts = [0, 4, algorithm - 8, algorithm + 11, algorithm + 16];
         let mut negative = good.clone();
         negative[serial] |= 0x80;
         vec![
@@ -208,6 +229,9 @@ mod tests {
                 pem("CERTIFICATE", b"\x30\x03\x02\x01\x01"),
                 false,
             ),
+            ("needless byte in a length", padded(&[], 0), false),
+            ("the same further in", padded(&parts[..2], parts[2]), false),
+            ("the same in the key", padded(&parts[..4], parts[4]), false),
             ("no base64", RSA_CERTIFICATE.replace("MII", "M*I"), false),
             (
                 "negative serial number",

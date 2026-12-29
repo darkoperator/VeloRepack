@@ -327,15 +327,17 @@ fn extra_path_fault(path: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether `[ ]` or `{ }` do something in this path that a real name could not have meant. A list
-/// such as `*.{evtx,log}` is taken for a pattern, but not if there are brackets too. A bracket
-/// without its other half stands for itself.
+/// Whether `[ ]` or `{ }` in this path could be meant as part of a real name, which they never are
+/// for Velociraptor. Only a list of extensions such as `*.{evtx,log}` is surely a pattern. A
+/// bracket without its other half stands for itself.
 fn has_pattern_marks(path: &str, parts: &[&str]) -> bool {
     let has_set = |part: &&str| {
         part.split_once('[')
             .is_some_and(|(_, rest)| rest.contains(']'))
     };
-    parts.iter().any(has_set) || !has_only_lists(path)
+    let has_list =
+        |part: &&str| part.contains('{') && !(part.starts_with("*.{") && part.ends_with('}'));
+    parts.iter().any(|part| has_set(part) || has_list(part)) || !has_only_lists(path)
 }
 
 /// Whether every brace belongs to a pair with a comma in it. Velociraptor drops the braces of any
@@ -505,6 +507,11 @@ mod tests {
             r"D:\a[0-9].log",
             r"D:\[a]\*.{evtx,log}",
             r"D:\{x}\*.{evtx,log}",
+            r"D:\{Finance,Legal}\**",
+            r"D:\{Logs,Old\Logs}\**",
+            r"D:\{a,b{c,d}}\**",
+            r"D:\Logs\{a,b}*.log",
+            r"D:\{a,b}\*.{evtx,log}",
             // These make Velociraptor refuse the whole path.
             r"D:\a{b\**",
             r"D:\a}b\**",
@@ -518,8 +525,7 @@ mod tests {
         }
         for path in [
             r"D:\Logs\*.{evtx,log}",
-            r"D:\{Logs,Old\Logs}\**",
-            r"D:\{a,b{c,d}}\**",
+            r"D:\Logs\*.{evtx,log{,x}}",
             r"D:\?Finance?\**",
             // Without the other half these stand for themselves.
             r"D:\[open\**",
