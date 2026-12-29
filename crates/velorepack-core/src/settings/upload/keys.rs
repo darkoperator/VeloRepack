@@ -212,6 +212,10 @@ mod tests {
                 if (kind, format) == ("ed25519", "PKCS8") {
                     continue;
                 }
+                // That of macOS is built with LibreSSL, which can't write this one either.
+                if (kind, format) == ("ed25519", "PEM") && cfg!(target_os = "macos") {
+                    continue;
+                }
                 for passphrase in ["", "a passphrase"] {
                     let mut args = vec!["-t", kind, "-m", format, "-N", passphrase];
                     if !bits.is_empty() {

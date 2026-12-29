@@ -444,6 +444,13 @@ fn failure(error: &(dyn StdError + 'static), out: &mut dyn Write) -> u8 {
     }
 }
 
+// Not inside `tests`: there the path would lead through a folder `examples/tests`, which has to
+// exist on macOS.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../src/test_support/certificates.rs"]
+mod certificates;
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -453,12 +460,8 @@ mod tests {
     use velorepack_core::settings::IisState;
     use velorepack_core::upgrade::upgrade;
 
+    use super::certificates::{EC_CERTIFICATE, RSA_CERTIFICATE};
     use super::*;
-
-    #[allow(dead_code)]
-    #[path = "../../src/test_support/certificates.rs"]
-    mod certificates;
-    use certificates::{EC_CERTIFICATE, RSA_CERTIFICATE};
 
     const EXTRA: &str = "Custom.VeloRepack.ExtraPaths";
 
