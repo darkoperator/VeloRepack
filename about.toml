@@ -14,7 +14,7 @@ accepted = [
     "MPL-2.0",
     "AGPL-3.0-or-later",
 ]
-targets = ["x86_64-pc-windows-msvc"]
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 private = { ignore = true }

@@ -150,6 +150,7 @@ Each run uses one collector:
 | 3, 4 and 5 | `F.exe` |
 | 7 | the `U-` collectors |
 | 8 | `C.exe` |
+| 9 | `M.exe` |
 
 1. Revert to the snapshot.
 2. Copy the run's collector to `C:\Run`.
@@ -343,6 +344,24 @@ Velociraptor server, use that server's own config file instead.
 | The command above ends without an error and writes `decrypted.zip` | |
 | `decrypted.zip` opens without a password and holds `single.txt` with the right content | |
 | All artifacts listed when C was made have results | |
+
+## Run 9: saved on a Mac (collector M)
+
+On the Mac, open `<original.exe>` in VeloRepack, add the extra paths of collector B, and save as `M.exe`. Copy both
+collectors to the Windows computer and compare their settings with the official exe. This runs neither of them:
+
+```powershell
+foreach ($name in 'B', 'M') {
+    & <base.exe> config show --embedded_config "$PWD\$name.exe" > "$name.yaml"
+}
+Compare-Object (Get-Content B.yaml) (Get-Content M.yaml)
+```
+
+| Check | Result |
+|---|---|
+| The SHA-256 of `M.exe` on Windows is the one that the app showed on the Mac | |
+| `Compare-Object` prints nothing | |
+| All checks of run 2 pass with `M.exe` | |
 
 ## Outcome
 

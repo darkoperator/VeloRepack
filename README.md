@@ -1,8 +1,11 @@
 # VeloRepack
 
-A Windows desktop app that opens a Velociraptor offline collector, shows its settings, lets you change them, and
+A desktop app that opens a Velociraptor offline collector for Windows, shows its settings, lets you change them, and
 saves a new collector onto the official Velociraptor v0.77.6 exe (64-bit Windows). The opened collector is only read:
 it is never run and never changed.
+
+The app runs on 64-bit Windows and on Macs with Apple silicon (macOS 12 or newer). On both it handles collectors for
+Windows only. **The macOS app has not been tried on a Mac yet**: so far it has only been checked by the compiler.
 
 **A collector starts collecting as soon as it is run.** Never run one, old or new, on a computer where you don't want
 a collection. Read the [warnings](#warnings) before you use a saved collector in a case.
@@ -28,10 +31,15 @@ for it on the first start:
   Nothing is downloaded until you press the button, and this is the app's only use of the network.
 - **Import** takes the same file, packed or unpacked, from disk. Use it on a computer without internet access. Use it
   also if your network sets its proxy with a script or automatically (PAC, WPAD), or if the proxy asks for a sign-in:
-  the download only knows a proxy address entered in Windows or in an environment variable such as `HTTPS_PROXY`.
+  the download only knows a proxy address entered in Windows or in an environment variable such as `HTTPS_PROXY`. On a
+  Mac it knows only the environment variable, not the proxy in System Settings.
 
-Either way, the app accepts only the exact published file with a valid Rapid7 signature. It keeps it in
-`%LOCALAPPDATA%\VeloRepack\base` and checks it again before each save.
+A Mac needs a second file, `velociraptor-v0.77.6-darwin-arm64.gz` (about 26 MB): the same release for macOS, with which
+the app checks each new collector. The download gets both. To import, choose one file after the other.
+
+Either way, the app accepts only the exact published files, by their SHA-256. Windows also checks Rapid7's signature.
+The app keeps them in `%LOCALAPPDATA%\VeloRepack\base`, on a Mac in `~/Library/Application Support/VeloRepack/base`,
+and checks them again before each save.
 
 ## Which collectors it opens
 
@@ -157,6 +165,16 @@ permissions or https.
 **"Headers Error" in 7-Zip.** 7-Zip can report this on the outer zip of a password-protected collection. In the test
 where it did, every file inside passed 7-Zip's own check.
 
+**On a Mac**
+
+- Quit in the Dock menu, logging out and shutting down don't ask about unsaved changes. Cmd-Q and closing the window
+  do. Only the edits are lost, never the opened collector.
+- A new collector can be read only by you, as it can hold passwords. Disks with exFAT or FAT, such as most USB sticks,
+  and many network shares can't do that: whoever can use the disk can read the collector.
+- macOS doesn't tell whether another program is using the file that you replace. The app only notices if it changes.
+- On a disk that can't rename without replacing, such as some network shares, a file that another program creates under
+  the same name in the instant of saving could be lost.
+
 ## Licence
 
 VeloRepack is free software under the [GNU Affero General Public License](LICENSE), version 3 or later, like
@@ -172,8 +190,8 @@ settings, so Velociraptor's licence applies when you pass one on.
 
 ## For developers
 
-You need 64-bit Windows, Rust through rustup (`rust-toolchain.toml` pins the version), and the Visual Studio C++ build
-tools with a Windows SDK.
+You need Rust through rustup (`rust-toolchain.toml` pins the version). On 64-bit Windows you also need the Visual Studio
+C++ build tools with a Windows SDK; for a Mac see [below](#macos).
 
 ```powershell
 cargo run -p velorepack                # debug build, with a console for messages
@@ -182,6 +200,18 @@ cargo build --release -p velorepack    # target\release\velorepack.exe
 
 The release exe needs no Visual C++ redistributable and contains no paths of the computer that built it.
 `crates/velorepack/resources/icon.ps1` draws the icon.
+
+### macOS
+
+You need a Mac with Apple silicon and Apple's Command Line Tools (`xcode-select --install`), but not Xcode.
+
+```sh
+cargo xtask bundle-mac                 # target/release/VeloRepack.app
+```
+
+Move the app to Applications if you like. It has no signature of a registered developer, so macOS opens it without
+questions only on the Mac that built it. On another Mac, open it once, then allow it under System Settings, Privacy &
+Security, "Open Anyway".
 
 ### Tests
 
@@ -197,6 +227,7 @@ variables, which must hold full paths:
 | Variable | File |
 |---|---|
 | `VELOREPACK_BASE_EXE` | the official v0.77.6 Windows amd64 exe |
+| `VELOREPACK_READER` | on a Mac only: the official v0.77.6 darwin arm64 file, unpacked |
 | `VELOREPACK_BASE_GZ` | the same release as downloaded, `.exe.gz` |
 | `VELOREPACK_SAMPLE` | a working collector. Some tests expect the original one: version 0.74.5 with 17 artifacts |
 | `VELOREPACK_INTENDED` | the settings of a collector as JSON, as they were given to `config repack` |
@@ -225,8 +256,8 @@ crate (Velociraptor, KapeFiles, Yara rules, the icons, the Rust and Microsoft ru
 
 ### Moving to a newer Velociraptor
 
-1. Change the release in `crates/velorepack-core/src/base/mod.rs`: `PIN` (address, both hashes, size) and `EXE_NAME`.
-   Take the hash of the `.gz` from the release page.
+1. Change the release in `crates/velorepack-core/src/base/mod.rs`: `PIN` and `MAC_READER` (address, file
+   name, hashes and sizes). Take the hashes of the `.gz` files from the release page.
 2. In `xtask/src/main.rs`, change `BASE_SHA256` and `BASE_TAG`, and add the new releases to `TAGS`.
 3. Regenerate the data, then read the diff of `crates/velorepack-core/data`:
 
@@ -250,5 +281,5 @@ crate (Velociraptor, KapeFiles, Yara rules, the icons, the Rust and Microsoft ru
 | `crates/velorepack-core/data` | generated data: artifact catalog, triage definition, main queries |
 | `crates/velorepack-core/examples/convert.rs` | command line tool that makes the collectors for the VM test |
 | `crates/velorepack` | the app: state in `state`, screens in `view` |
-| `xtask` | `gen-data` |
+| `xtask` | `gen-data` and `bundle-mac` |
 | `docs` | design, plan and VM checklist |

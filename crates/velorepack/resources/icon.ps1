@@ -1,12 +1,14 @@
-# Draws icon.ico, the app's icon: a parcel. Run it only to change the icon: pwsh icon.ps1
+# Draws icon.ico and icon.png (for macOS), the app's icon: a parcel. Run it only to change the icon: pwsh icon.ps1
 Add-Type -AssemblyName System.Drawing
 
-function New-Picture([int]$Size) {
+# Mac icons have an empty margin; the others fill the picture.
+function New-Picture([int]$Size, [double]$Margin = 0) {
     $bitmap = [System.Drawing.Bitmap]::new($Size, $Size)
     $g = [System.Drawing.Graphics]::FromImage($bitmap)
     $g.SmoothingMode = 'AntiAlias'
     $g.PixelOffsetMode = 'HighQuality'
-    $g.ScaleTransform($Size / 32, $Size / 32)
+    $g.TranslateTransform($Margin, $Margin)
+    $g.ScaleTransform(($Size - 2 * $Margin) / 32, ($Size - 2 * $Margin) / 32)
     $brush = { param($hex) [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml($hex)) }
 
     # Background with round corners.
@@ -45,3 +47,5 @@ for ($i = 0; $i -lt $sizes.Count; $i++) {
 }
 foreach ($picture in $pictures) { $out.Write([byte[]]$picture) }
 [System.IO.File]::WriteAllBytes((Join-Path $PSScriptRoot 'icon.ico'), $file.ToArray())
+
+[System.IO.File]::WriteAllBytes((Join-Path $PSScriptRoot 'icon.png'), (New-Picture 1024 100))

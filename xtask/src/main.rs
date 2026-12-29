@@ -1,5 +1,9 @@
 //! `cargo xtask gen-data` writes the JSON that `velorepack-core` compiles in (see its
 //! `catalog` module). It runs only exes whose hash is pinned here, and only with `query`.
+//!
+//! `cargo xtask bundle-mac` builds the app for macOS (see `bundle`).
+
+mod bundle;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -14,8 +18,8 @@ use sha2::{Digest, Sha256};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const USAGE: &str =
-    "usage: cargo xtask gen-data --base <v0.77.6 exe> --old-base <0.74.5 exe> --triage <zip>";
+const USAGE: &str = "usage: cargo xtask gen-data --base <v0.77.6 exe> --old-base <0.74.5 exe> --triage <zip>\n       \
+     cargo xtask bundle-mac";
 
 /// velociraptor-v0.77.6-windows-amd64.exe
 const BASE_SHA256: &str = "7b7e345f920fdb5cce6929f65be94e581d292d6f9d834d9c65b9cacbad732863";
@@ -66,6 +70,9 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run(args: Vec<String>) -> Result<()> {
+    if args == ["bundle-mac"] {
+        return bundle::run();
+    }
     let [base, old_base, triage_zip] = parse_args(&args).ok_or(USAGE)?;
 
     let new = artifacts(&base, BASE_SHA256)?;

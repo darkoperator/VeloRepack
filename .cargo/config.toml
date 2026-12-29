@@ -4,3 +4,7 @@ xtask = "run -p xtask --"
 # So that the exe runs on a Windows without the Visual C++ redistributable.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# The oldest macOS that the app runs on. Info.plist names it too.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "12.0"
