@@ -22,7 +22,7 @@ use velorepack_core::catalog::{ParamDef, TRIAGE};
 use velorepack_core::settings::{Control, Field, Listed, choices_in, has_own_control, truthy};
 
 use super::quick::{field, on_change, problems};
-use super::section::{Header, check, muted, scroll_frame};
+use super::section::{Header, check, disclosure, muted, scroll_frame};
 use super::{Tone, message};
 use crate::state::detail::{ParamProblem, Section, first_paragraph};
 use crate::state::{AppState, Doc};
@@ -174,7 +174,7 @@ impl AppState {
                 1 => "1 parameter".to_owned(),
                 count => format!("{count} parameters"),
             };
-            Button::new(SharedString::from(format!("params:{name}")))
+            let button = Button::new(SharedString::from(format!("params:{name}")))
                 .ghost()
                 .xsmall()
                 .icon(if expanded {
@@ -182,12 +182,12 @@ impl AppState {
                 } else {
                     IconName::ChevronRight
                 })
-                .label(label)
-                .aria_expanded(expanded)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .label(label);
+            disclosure(button, expanded, cx, move |this, open| {
+                if this.detail.is_expanded(&toggled) != open {
                     this.toggle_params(&toggled);
-                    cx.notify();
-                }))
+                }
+            })
         });
         let description = if artifact.def.is_some() {
             first_paragraph(&def.description)

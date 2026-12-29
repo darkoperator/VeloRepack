@@ -175,9 +175,9 @@ Extra paths apply exactly as typed and ignore the Drives setting. For an entry e
 `**` and shows the result. Custom IIS log folders are extra paths.
 
 Extra paths must start with a drive letter: the search begins at the list of drives, so it finds nothing under
-`\\server\share`, `\\?\` or `\\.\`, and the app refuses these. It warns if a path has `[...]`, or braces that are no list
-with a comma such as `*.{evtx,log}`, because Velociraptor reads them as patterns even in a real name, and if a name ends
-with a space or a dot.
+`\\server\share`, `\\?\` or `\\.\`, and the app refuses these. It warns if a path has `[...]` or `{...}`, because
+Velociraptor reads them as patterns even in a real name. Only a list of extensions such as `*.{evtx,log}` gets no
+warning. It also warns if a name ends with a space or a dot.
 
 Extra paths use their own artifact (my call) so that a collector already using `Windows.Search.FileFinder` keeps
 its search, filters and upload setting untouched. That search stays editable under Artifacts.
@@ -257,7 +257,7 @@ too. A collector's own definition that is kept is not altered, but gets a note i
 
 1. Check the settings: valid paths, a non-empty password or valid certificate, at least one artifact.
 2. Build the new settings, compress them and compare against the measured space.
-3. Show the changes the user made, the upgrade notes and the signature warning. Secrets appear as "set",
+3. Show the changes the user made, the warnings of the sections, the upgrade notes and the signature warning. Secrets appear as "set",
    "changed" or "removed".
 4. Suggest `<original name>-<yyyyMMdd-HHmm>.exe`. Refuse to overwrite the opened file or the base exe.
 5. Write to a temporary file in the destination folder.
@@ -269,6 +269,8 @@ If any step fails, delete the temporary file and leave everything else as it was
 
 A file that is being replaced is kept beside the new one as `.previous` until the last check has passed. If the app is
 killed meanwhile, that can be its only copy, so nothing may advise deleting it before the destination was checked.
+Only the file that the user agreed to replace is replaced, told by its size and time. If it changes during the save, it
+stays or comes back, and the app asks again.
 
 ## Base exe and catalog
 

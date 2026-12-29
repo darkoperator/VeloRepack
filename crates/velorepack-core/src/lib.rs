@@ -87,6 +87,11 @@ pub enum Error {
     NoFolder { path: PathBuf },
     #[error("{} already exists. Choose another name.", .path.display())]
     OutputExists { path: PathBuf },
+    #[error(
+        "{} has changed since you agreed to replace it, so it was kept. Nothing was saved.",
+        .path.display()
+    )]
+    OutputChanged { path: PathBuf },
     /// Says where the difference is, never what either side holds.
     #[error("The new collector was not saved, because checking it failed: {0}.")]
     Mismatch(String),

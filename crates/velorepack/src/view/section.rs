@@ -1,5 +1,7 @@
 //! What the sections below the quick settings have in common.
 
+use std::rc::Rc;
+
 use gpui_kit::base::ScrollbarHandle;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -8,8 +10,8 @@ use gpui_kit::component::scroll::{ScrollableElement as _, ScrollableMask};
 use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Axis, Context, Div, ElementId, Pixels, SharedString, TestSupportExt as _,
-    Window, div, px,
+    AccessibleAction, AnyElement, App, Axis, Context, Div, ElementId, Interactivity, Pixels,
+    SharedString, TestSupportExt as _, Window, div, px,
 };
 
 use crate::state::AppState;
@@ -53,12 +55,12 @@ impl AppState {
             .ghost()
             .icon(icon)
             .label(title.clone())
-            .accessibility_label(title)
-            .aria_expanded(open)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .accessibility_label(title);
+        let toggle = disclosure(toggle, open, cx, move |this, open| {
+            if this.detail.is_open(section) != open {
                 this.toggle_section(section);
-                cx.notify();
-            }));
+            }
+        });
         let problems = header.problems;
         Collapsible::new()
             .open(open)
@@ -81,6 +83,43 @@ impl AppState {
             .into_any_element()
     }
 }
+
+/// A button that opens and closes something, by a click or by what a screen reader calls Expand and
+/// Collapse. `set` opens or closes it, and does nothing if it already is as asked.
+pub fn disclosure(
+    mut button: Button,
+    open: bool,
+    cx: &mut Context<AppState>,
+    set: impl Fn(&mut AppState, bool) + 'static,
+) -> Button {
+    let app = cx.weak_entity();
+    let set = Rc::new(move |cx: &mut App| {
+        let _ = app.update(cx, |app, cx| {
+            set(app, !open);
+            cx.notify();
+        });
+    });
+    let change = if open {
+        AccessibleAction::Collapse
+    } else {
+        AccessibleAction::Expand
+    };
+    let asked = set.clone();
+    // The kit's button says that it can be expanded, but has no way to act on it.
+    let _ = Listeners(button.interactivity()).on_a11y_action(change, move |_, _, cx| asked(cx));
+    button.aria_expanded(open).on_click(move |_, _, cx| set(cx))
+}
+
+/// Adds listeners to an element whose own type doesn't offer them.
+struct Listeners<'a>(&'a mut Interactivity);
+
+impl InteractiveElement for Listeners<'_> {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.0
+    }
+}
+
+impl StatefulInteractiveElement for Listeners<'_> {}
 
 /// The height of a list that scrolls by itself. It leaves room to see what is around it.
 pub fn list_height(window: &Window) -> Pixels {

@@ -182,6 +182,11 @@ impl AppState {
             v_flex().gap_1().children(lines)
         };
 
+        let warnings = self.warnings().into_iter().enumerate();
+        let warnings: Vec<_> = warnings
+            .map(|(i, text)| message(("warning", i), Tone::Warning, text, cx))
+            .collect();
+
         let notes = &doc.opened.notes;
         let to_tick = notes.iter().filter(|n| n.severity == Severity::Acknowledge);
         let to_tick: Vec<_> = to_tick
@@ -209,6 +214,9 @@ impl AppState {
                     text("review-destination", destination_title(&doc.now).into()).text_sm(),
                 ),
             )
+            .when(!warnings.is_empty(), |this| {
+                this.child(part("Warnings about these settings").children(warnings))
+            })
             .when(!to_tick.is_empty(), |this| {
                 this.child(part("Confirm these upgrade notes").children(to_tick))
             })

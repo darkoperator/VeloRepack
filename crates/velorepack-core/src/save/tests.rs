@@ -49,6 +49,13 @@ fn cat() -> &'static Catalog {
     Catalog::builtin()
 }
 
+/// What to do about the file that is at `dest` now.
+fn agreed(dest: &Path, may_replace: bool) -> IfExists {
+    Existing::at(dest)
+        .filter(|_| may_replace)
+        .map_or(IfExists::Refuse, IfExists::Replace)
+}
+
 /// An opened collector with a password set, and an empty folder to save it in.
 struct Case {
     dir: TempDir,
@@ -59,7 +66,8 @@ struct Case {
     settings: Settings,
     notes: Vec<Note>,
     acknowledged: BTreeSet<String>,
-    if_exists: IfExists,
+    /// Whether the user has agreed to replace the file that is at `dest` when the save starts.
+    may_replace: bool,
 }
 
 impl Case {
@@ -86,7 +94,7 @@ impl Case {
             settings,
             notes: opened.notes,
             acknowledged: BTreeSet::new(),
-            if_exists: IfExists::Replace,
+            may_replace: true,
         }
     }
 
@@ -98,7 +106,7 @@ impl Case {
             acknowledged: &self.acknowledged,
             source: &self.source,
             dest: &self.dest,
-            if_exists: self.if_exists,
+            if_exists: agreed(&self.dest, self.may_replace),
         }
     }
 
@@ -651,7 +659,7 @@ fn only_the_official_exe_is_accepted_as_the_base() {
 #[test]
 fn an_existing_file_is_refused_unless_it_may_be_replaced() {
     let mut case = Case::new();
-    case.if_exists = IfExists::Refuse;
+    case.may_replace = false;
     case.save();
     let error = case.early_refusal();
     assert!(matches!(error, Error::OutputExists { .. }), "{error}");
@@ -661,7 +669,7 @@ fn an_existing_file_is_refused_unless_it_may_be_replaced() {
 #[test]
 fn a_file_that_appears_during_the_save_survives() {
     let mut case = Case::new();
-    case.if_exists = IfExists::Refuse;
+    case.may_replace = false;
     let error = case
         .save_with(&Fake(|path: &Path| {
             fs::write(&case.dest, "theirs")?;
@@ -670,6 +678,57 @@ fn a_file_that_appears_during_the_save_survives() {
         .expect_err("saved");
     assert!(matches!(error, Error::OutputExists { .. }), "{error}");
     assert_eq!(case.output(), [("new.exe".into(), b"theirs".to_vec())]);
+}
+
+#[test]
+fn a_file_that_changes_during_the_save_is_not_replaced() {
+    let case = Case::new();
+    fs::write(&case.dest, "old").unwrap();
+    let error = case
+        .save_with(&Fake(|path: &Path| {
+            fs::write(&case.dest, "newer")?;
+            honest(path)
+        }))
+        .expect_err("saved");
+    assert!(matches!(error, Error::OutputChanged { .. }), "{error}");
+    assert_eq!(case.output(), [("new.exe".into(), b"newer".to_vec())]);
+}
+
+#[test]
+fn only_the_agreed_file_is_replaced() {
+    for link in LINKS {
+        let (dir, temp, dest) = ready_to_publish();
+        let old = agreed(&dest, true);
+        fs::write(&dest, "newer").unwrap();
+        let check = || panic!("it was published");
+        let error = publish(&temp, &dest, old, link, check).expect_err("saved");
+        assert!(matches!(error, Error::OutputChanged { .. }), "{error}");
+        assert_eq!(fs::read(&dest).unwrap(), b"newer");
+        // The temp file is left to the caller.
+        assert_eq!(count(&dir), 2);
+    }
+}
+
+/// A program that has the old file open can write to it while it is being replaced.
+#[test]
+fn a_file_that_changes_while_it_is_set_aside_comes_back() {
+    for link in LINKS {
+        let (dir, temp, dest) = ready_to_publish();
+        let mut writer = File::options()
+            .append(true)
+            .share_mode(7)
+            .open(&dest)
+            .unwrap();
+        let old = agreed(&dest, true);
+        let check = || Ok(io::Write::write_all(&mut writer, b" and more")?);
+        let error = publish(&temp, &dest, old, link, check).expect_err("saved");
+        drop(writer);
+        let text = error.to_string();
+        assert!(text.contains("has changed since you agreed"), "{text}");
+        assert!(text.contains("was put back"), "{text}");
+        assert_eq!(fs::read(&dest).unwrap(), b"old and more");
+        assert_eq!(count(&dir), 1);
+    }
 }
 
 #[test]
@@ -714,7 +773,7 @@ fn publishing_replaces_the_previous_file() {
             assert_eq!(count(&dir), 2);
             confirm(&dest, &hex(&Sha256::digest(b"new")))
         };
-        let kept = publish(&temp, &dest, IfExists::Replace, link, check);
+        let kept = publish(&temp, &dest, agreed(&dest, true), link, check);
         assert_eq!(kept.unwrap_or_else(|e| panic!("{e}")), None);
         assert_eq!(fs::read(&dest).unwrap(), b"new");
         assert_eq!(count(&dir), 1);
@@ -733,7 +792,7 @@ enum Mishap {
 fn mishap(what: Mishap, link: Option<Link>) -> (TempDir, PathBuf, Error) {
     let (dir, temp, dest) = ready_to_publish();
     let if_exists = if link.is_some() {
-        IfExists::Replace
+        agreed(&dest, true)
     } else {
         fs::remove_file(&dest).unwrap();
         IfExists::Refuse
@@ -825,7 +884,7 @@ fn a_failed_move_leaves_the_previous_file() {
         let (dir, temp, dest) = ready_to_publish();
         fs::remove_file(&temp).unwrap();
         let check = || panic!("nothing was published");
-        let error = publish(&temp, &dest, IfExists::Replace, link, check).expect_err("saved");
+        let error = publish(&temp, &dest, agreed(&dest, true), link, check).expect_err("saved");
         assert!(matches!(error, Error::OutputRemoved { .. }), "{error}");
         assert_eq!(fs::read(&dest).unwrap(), b"old");
         assert_eq!(count(&dir), 1);
@@ -843,7 +902,7 @@ fn a_previous_file_that_cannot_be_deleted_is_reported() {
         held = Some(File::options().read(true).share_mode(1).open(previous)?);
         Ok(())
     };
-    let kept = publish(&temp, &dest, IfExists::Replace, LINKS[0], check);
+    let kept = publish(&temp, &dest, agreed(&dest, true), LINKS[0], check);
     let kept = kept.unwrap_or_else(|e| panic!("{e}")).unwrap();
     drop(held);
     assert_eq!(fs::read(kept).unwrap(), b"old");
@@ -878,7 +937,7 @@ fn a_running_previous_file_is_reported() {
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let result = publish(&temp, &dest, IfExists::Replace, LINKS[0], || Ok(()));
+    let result = publish(&temp, &dest, agreed(&dest, true), LINKS[0], || Ok(()));
     let files = count(&dir);
     ping.kill().unwrap();
     ping.wait().unwrap();

@@ -1,13 +1,12 @@
 //! Saving a new collector, and what must not happen meanwhile or without asking.
 
 use std::ffi::OsStr;
-use std::os::windows::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{AppContext as _, Context};
 use velorepack_core::Error;
 use velorepack_core::catalog::Catalog;
-use velorepack_core::save::{IfExists, Saved, suggested_name};
+use velorepack_core::save::{Existing, IfExists, Saved, field_name, suggested_name};
 use velorepack_core::settings::{Change, Settings, changes};
 use velorepack_core::upgrade::Severity;
 
@@ -34,19 +33,11 @@ pub enum Dialog {
 
 pub struct Replace {
     pub dest: PathBuf,
-    pub found: Found,
+    pub found: Existing,
     /// Whether the file is no longer the one that the user was asked about before.
     pub changed: bool,
     /// Whether the user has agreed and the file is being looked at again.
     pub looking: bool,
-}
-
-/// What tells the user, and the app, which file is at a path.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Found {
-    pub size: u64,
-    /// As Windows keeps it, in units of 100 ns.
-    pub modified: u64,
 }
 
 /// What the user wanted when there were unsaved changes.
@@ -86,6 +77,25 @@ impl AppState {
             let (config, cat) = (&doc.opened.config, Catalog::builtin());
             changes(&doc.before, &doc.now, config, cat)
         })
+    }
+
+    /// What the sections warn about, each with the setting it is about. Nothing here prevents
+    /// saving.
+    pub fn warnings(&self) -> Vec<String> {
+        let Some(doc) = &self.doc else {
+            return Vec::new();
+        };
+        let settings = doc.now.validate(&doc.before).into_iter();
+        let settings = settings.filter(|problem| !problem.blocking).map(|problem| {
+            let name = field_name(problem.field);
+            let (first, rest) = name.split_at(1);
+            format!("{}{rest}: {}", first.to_ascii_uppercase(), problem.text)
+        });
+        let params = self.param_problems().into_iter();
+        let params = params
+            .filter(|problem| !problem.blocking)
+            .map(|p| format!("{} of {}: {}", p.param, p.artifact, p.text));
+        settings.chain(params).collect()
     }
 
     pub fn obstacle(&self) -> Option<Obstacle> {
@@ -180,7 +190,7 @@ impl AppState {
                     let looked = cx.background_spawn(async move {
                         let dest = as_exe(&path);
                         // Core refuses to replace the opened collector, so don't offer it.
-                        let found = look(&dest).filter(|_| dest != source);
+                        let found = Existing::at(&dest).filter(|_| dest != source);
                         (dest, found)
                     });
                     Ok(Some(looked.await))
@@ -213,7 +223,7 @@ impl AppState {
         }
     }
 
-    fn ask_to_replace(&mut self, dest: PathBuf, found: Found, changed: bool) {
+    fn ask_to_replace(&mut self, dest: PathBuf, found: Existing, changed: bool) {
         self.back_to_review();
         if self.dialog.is_some() {
             self.dialog = Some(Dialog::Replace(Replace {
@@ -236,12 +246,14 @@ impl AppState {
         asked.looking = true;
         let (dest, agreed) = (asked.dest.clone(), asked.found);
         let path = dest.clone();
-        let look = cx.background_spawn(async move { look(&path) });
+        let look = cx.background_spawn(async move { Existing::at(&path) });
         cx.spawn(async move |this, cx| {
             let found = look.await;
             let _ = this.update(cx, |app, cx| {
                 match found {
-                    Some(found) if found == agreed => app.save_to(dest, IfExists::Replace, cx),
+                    Some(found) if found == agreed => {
+                        app.save_to(dest, IfExists::Replace(found), cx);
+                    }
                     Some(found) => app.ask_to_replace(dest, found, true),
                     None => app.save_to(dest, IfExists::Refuse, cx),
                 }
@@ -281,19 +293,20 @@ impl AppState {
         self.dialog = Some(Dialog::Saving);
         cx.spawn(async move |this, cx| {
             let result = save.await;
-            // A file that appeared while the save was running.
+            // A file that appeared or changed while the save was running.
             let in_the_way = match &result {
-                Err(Error::OutputExists { path }) => {
+                Err(error @ (Error::OutputExists { path } | Error::OutputChanged { path })) => {
+                    let changed = matches!(error, Error::OutputChanged { .. });
                     let path = path.clone();
-                    let looked = cx.background_spawn(async move { (look(&path), path) });
+                    let looked = cx.background_spawn(async move { (Existing::at(&path), path) });
                     let (found, path) = looked.await;
-                    found.map(|found| (path, found))
+                    found.map(|found| (path, found, changed))
                 }
                 _ => None,
             };
             let _ = this.update(cx, |app, cx| {
-                if let Some((path, found)) = in_the_way {
-                    app.ask_to_replace(path, found, false);
+                if let Some((path, found, changed)) = in_the_way {
+                    app.ask_to_replace(path, found, changed);
                 } else {
                     let failed = result.is_err();
                     app.save_finished(settings, result);
@@ -372,16 +385,6 @@ fn as_exe(chosen: &Path) -> PathBuf {
     let mut name = chosen.as_os_str().to_owned();
     name.push(".exe");
     name.into()
-}
-
-/// The file at `path`, if there is one that could be replaced. If that can't be told, a save finds
-/// out what is wrong, and it replaces nothing without consent.
-fn look(path: &Path) -> Option<Found> {
-    let file = std::fs::symlink_metadata(path).ok()?;
-    (!file.is_dir()).then(|| Found {
-        size: file.file_size(),
-        modified: file.last_write_time(),
-    })
 }
 
 #[cfg(test)]

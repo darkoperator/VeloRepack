@@ -344,6 +344,39 @@ fn dialog_lists_changes_notes_and_signature_warning(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn dialog_repeats_the_warnings_of_the_sections(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    ui.click("save");
+    let none = ui.app.read_with(ui.cx, |app, _| app.warnings());
+    assert_eq!(ui.shows("Warnings about these settings"), !none.is_empty());
+    ui.click("save-cancel");
+
+    ui.state(|app| {
+        app.set_temp_folder("E:\\Temp".into());
+        let now = &mut app.doc.as_mut().unwrap().now;
+        now.extra_paths = vec![r"D:\{Finance,Legal}\**".into()];
+        app.form = None;
+    });
+    ui.settle();
+    ui.click("save");
+    let warnings = ui.app.read_with(ui.cx, |app, _| app.warnings());
+    for start in [
+        "Temp folder: This folder must already exist",
+        "Extra path 1: [abc] stands for",
+    ] {
+        assert!(
+            warnings.iter().any(|w| w.starts_with(start)),
+            "{warnings:?}"
+        );
+    }
+    for warning in warnings {
+        assert!(ui.shows(&warning), "{warning}");
+    }
+    assert!(!ui.disabled("save-confirm"), "a warning prevents nothing");
+}
+
+#[gpui_kit::test]
 fn save_needs_acknowledgements(cx: &mut TestAppContext) {
     let (world, folder) = (World::with(Stored::Good), Folder::new());
     let mut ui = Ui::with_open(cx, &world, &folder);
@@ -584,8 +617,9 @@ fn a_download_can_be_cancelled(cx: &mut TestAppContext) {
     let gate = world.hold();
     ui.click("download");
     ui.click("download-cancel");
-    assert!(ui.shows("Cancelling… This can take up to 30 seconds."));
-    assert!(ui.disabled("download") && ui.disabled("download-cancel"));
+    // Without waiting for the connection.
+    assert!(!ui.there("download-cancel") && !ui.there("base-progress"));
+    assert!(!ui.disabled("download") && !ui.disabled("import"));
     ui.finish(&gate);
     ui.settle();
     assert!(!ui.there("download-cancel") && !ui.disabled("download"));
@@ -602,6 +636,26 @@ fn a_download_can_be_cancelled(cx: &mut TestAppContext) {
         ui.app
             .read_with(ui.cx, |app, _| app.base.status == Status::Ready)
     );
+}
+
+/// The check that a download takes the place of is made up for if the download is cancelled.
+#[gpui_kit::test]
+fn a_cancelled_download_leaves_no_check_undone(cx: &mut TestAppContext) {
+    let world = World::with(Stored::Nothing);
+    let mut ui = Ui::started(cx, &world);
+    let check = world.hold_check();
+    ui.app.update(ui.cx, |app, cx| app.check_base(cx));
+    ui.settle();
+    world.hold();
+    ui.click("download");
+    world.set(|parts| parts.stored = Stored::Good);
+    ui.click("download-cancel");
+    ui.settle();
+    assert!(
+        ui.app
+            .read_with(ui.cx, |app, _| app.base.status == Status::Ready)
+    );
+    drop(check);
 }
 
 #[gpui_kit::test]
@@ -747,9 +801,10 @@ fn an_existing_file_is_replaced_only_after_the_apps_own_question(cx: &mut TestAp
 
     // The answer was for that one attempt.
     asked_about(&mut ui, &old);
-    assert_eq!(
-        world.set(|parts| parts.saves.clone()),
-        [(old, IfExists::Replace)]
+    let saves = world.set(|parts| parts.saves.clone());
+    assert!(
+        matches!(&saves[..], [(path, IfExists::Replace(file))] if *path == old && file.size == 1234),
+        "{saves:?}"
     );
 }
 
@@ -790,10 +845,42 @@ fn a_file_that_appears_during_the_save_is_asked_about(cx: &mut TestAppContext) {
     ui.click("replace-confirm");
     ui.settle();
     assert!(ui.there("saved-path") && !ui.unsaved());
-    assert_eq!(
-        world.set(|parts| parts.saves.clone()),
-        [(late.clone(), IfExists::Refuse), (late, IfExists::Replace)]
+    let saves = world.set(|parts| parts.saves.clone());
+    assert!(
+        matches!(
+            &saves[..],
+            [(first, IfExists::Refuse), (second, IfExists::Replace(file))]
+                if *first == late && *second == late && file.size == 4
+        ),
+        "{saves:?}"
     );
+}
+
+#[gpui_kit::test]
+fn a_file_that_changes_during_the_save_is_asked_about_again(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::with_open(cx, &world, &folder);
+    let old = write(&folder.0, "old.exe", b"old");
+    asked_about(&mut ui, &old);
+    let gate = world.hold();
+    ui.click("replace-confirm");
+    ui.settle();
+    assert_eq!(
+        world.set(|parts| parts.saves.len()),
+        1,
+        "the save has begun"
+    );
+    fs::write(&old, "newer").unwrap();
+    ui.finish(&gate);
+    ui.settle();
+    assert_eq!(fs::read(&old).unwrap(), b"newer");
+    assert!(ui.there("replace-changed"));
+    assert!(ui.words("replace-facts").starts_with("5 bytes, "));
+    assert_eq!(folder.names(), ["collector.exe", "old.exe"]);
+
+    ui.click("replace-confirm");
+    ui.settle();
+    assert!(ui.there("saved-path"));
 }
 
 #[gpui_kit::test]

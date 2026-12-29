@@ -64,7 +64,8 @@ new version.
 
 ## Saving
 
-"Save new collector" first shows your changes, the upgrade notes and where the results go. Then you choose the file.
+"Save new collector" first shows your changes, all warnings, the upgrade notes and where the results go. Then you
+choose the file.
 The app never replaces the opened collector or the official exe, and asks before it replaces any other file. It reads
 the new file back, itself and with the official exe, and gives it its name only if both find the intended settings.
 At the end it shows the path and the SHA-256.
@@ -86,7 +87,8 @@ one works. Keep the private key: without it the results are lost. The
 - They can't reach a network path (`\\server\share`), nor one that starts with `\\?\` or `\\.\`: Velociraptor finds
   nothing there, without an error. The app refuses them. Output folder and SMB upload are not affected.
 - `[ ]` and `{ }` are pattern characters, even if they are part of a real name. For a folder `[Finance]`, enter
-  `D:\?Finance?\**`. The app warns.
+  `D:\?Finance?\**`. The app warns, also about a list such as `{Finance,Legal}`, but not about a list of extensions
+  such as `*.{evtx,log}`.
 - "Hashes only" applies to the KAPE targets and the IIS logs. Extra paths are collected in any case.
 
 **Test each new collector** on a computer where a collection is wanted, before you rely on it.

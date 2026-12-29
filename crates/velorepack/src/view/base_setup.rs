@@ -210,9 +210,8 @@ fn progress(work: &Work, cx: &mut Context<AppState>) -> AnyElement {
                 .child(
                     Button::new("download-cancel")
                         .label("Cancel")
-                        .disabled(download.cancelling())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.cancel_download();
+                            this.cancel_download(cx);
                             cx.notify();
                         })),
                 ),
@@ -222,9 +221,6 @@ fn progress(work: &Work, cx: &mut Context<AppState>) -> AnyElement {
 
 fn received(download: &Download) -> String {
     let mb = |bytes: u64| format!("{:.1}", bytes as f64 / 1e6);
-    if download.cancelling() {
-        return "Cancelling… This can take up to 30 seconds.".into();
-    }
     match download.total {
         Some(total) => format!("{} of {} MB", mb(download.done), mb(total)),
         None if download.done == 0 => "Connecting…".into(),

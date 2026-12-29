@@ -9,6 +9,7 @@ mod tests;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::windows::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -41,8 +42,27 @@ pub struct SaveRequest<'a> {
 pub enum IfExists {
     /// Also refuses one that appears while the save is running.
     Refuse,
-    /// The user has agreed. The file is put back if the save fails.
-    Replace,
+    /// The user has agreed to replace this file, and no other. It is put back if the save fails.
+    Replace(Existing),
+}
+
+/// What tells which file is at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Existing {
+    pub size: u64,
+    /// As Windows keeps it, in units of 100 ns.
+    pub modified: u64,
+}
+
+impl Existing {
+    /// The file at `path`, if there is one that could be replaced and Windows tells about it.
+    pub fn at(path: &Path) -> Option<Self> {
+        let file = fs::symlink_metadata(path).ok()?;
+        (!file.is_dir()).then(|| Self {
+            size: file.file_size(),
+            modified: file.last_write_time(),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -244,8 +264,8 @@ fn check_request(
     Ok(())
 }
 
-/// What an error calls a setting. The texts of problems are not used, as they can quote one.
-fn field_name(field: Field) -> String {
+/// What messages call a setting. The texts of problems are not used in errors, as they can quote one.
+pub fn field_name(field: Field) -> String {
     match field {
         Field::Output => "output folder",
         Field::Temp => "temp folder",

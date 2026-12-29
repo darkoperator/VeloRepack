@@ -39,10 +39,6 @@ pub struct Download {
 }
 
 impl Download {
-    pub fn cancelling(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
-    }
-
     /// Whether all is there and only has to be checked, which can't be cancelled.
     pub fn complete(&self) -> bool {
         self.total.is_some_and(|total| self.done >= total)
@@ -64,6 +60,8 @@ pub struct Base {
     task: Option<Task<()>>,
     /// Passes on how far the download is.
     progress: Option<Task<()>>,
+    /// Whether the download or import took the place of a check.
+    interrupted: bool,
     /// The check under way. Dropping it discards what it finds.
     check: Option<Task<()>>,
 }
@@ -177,12 +175,30 @@ impl AppState {
         true
     }
 
-    /// Asks the download to stop. That can take a while if the connection is stalled.
-    pub fn cancel_download(&mut self) {
-        if let Some(Work::Downloading(download)) = &self.base.work
-            && !download.complete()
-        {
-            download.cancel.store(true, Ordering::Relaxed);
+    /// Gives up the download. If the connection is stalled, the thread behind it only notices after
+    /// up to 30 seconds. Nobody waits for that: it then deletes its own file and stores nothing.
+    pub fn cancel_download(&mut self, cx: &mut Context<Self>) {
+        let Some(Work::Downloading(download)) = &self.base.work else {
+            return;
+        };
+        if download.complete() {
+            return;
+        }
+        download.cancel.store(true, Ordering::Relaxed);
+        self.base.task = None;
+        self.end_work();
+        self.check_if_interrupted(cx);
+    }
+
+    fn end_work(&mut self) {
+        self.base.work = None;
+        self.base.progress = None;
+    }
+
+    /// Makes up for a check that the download or import took the place of.
+    fn check_if_interrupted(&mut self, cx: &mut Context<Self>) {
+        if self.base.interrupted {
+            self.check_base(cx);
         }
     }
 
@@ -204,21 +220,20 @@ impl AppState {
         self.base.work = Some(work);
         self.base.error = None;
         // It may have looked at the exe that this replaces.
-        let interrupted = self.base.check.take().is_some();
+        self.base.interrupted = self.base.check.take().is_some();
         let job = cx.background_spawn(job);
         self.base.task = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |app, cx| {
-                app.base.work = None;
-                app.base.progress = None;
+                app.end_work();
                 let failed = result.is_err();
                 match result {
                     Ok(()) => app.base_ready(),
                     Err(Error::Cancelled) => {}
                     Err(error) => app.base.error = Some(explain(&error)),
                 }
-                if failed && interrupted {
-                    app.check_base(cx);
+                if failed {
+                    app.check_if_interrupted(cx);
                 }
                 cx.notify();
             });

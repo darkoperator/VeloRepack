@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use tempfile::TempPath;
 use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-use super::IfExists;
+use super::{Existing, IfExists};
 use crate::Error;
 use crate::base::{FILE_SHARE_READ, hex};
 
@@ -38,8 +38,9 @@ pub(super) fn write_flushed(mut file: File, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Gives the finished file at `temp` its final name and runs `check` on it. A file that it
-/// replaces is kept beside it until `check` has passed, and put back if anything fails. Returns
-/// where that file still is if it can't be deleted in the end.
+/// replaces is kept beside it until `check` has passed, and put back if anything fails or if it is
+/// not the file that may be replaced. Returns where that file still is if it can't be deleted in
+/// the end.
 ///
 /// `link` makes a hard link; tests stand in for file systems that have none.
 pub(super) fn publish(
@@ -59,8 +60,24 @@ pub(super) fn publish(
     let previous = temp.with_extension("previous");
     let aside = match if_exists {
         IfExists::Refuse => Aside::Nothing,
-        IfExists::Replace => set_aside(dest, &previous, link).map_err(explain)?,
+        IfExists::Replace(_) => set_aside(dest, &previous, link).map_err(explain)?,
     };
+    // Looked at under its second name, which no other program uses. A program that has the file
+    // open can still write to it, so this is asked again before the file is deleted.
+    let is_agreed = || match if_exists {
+        IfExists::Replace(agreed) => Existing::at(&previous) == Some(agreed),
+        IfExists::Refuse => true,
+    };
+    let changed = || Error::OutputChanged { path: dest.into() };
+    if !matches!(aside, Aside::Nothing) && !is_agreed() {
+        return Err(match aside {
+            Aside::Moved => match patiently(|| rename_new(&previous, dest)) {
+                Ok(()) => changed(),
+                Err(_) => not_restored(previous, dest, changed()),
+            },
+            _ => discard(&previous, changed()),
+        });
+    }
     let moved = match aside {
         // Replaces `dest` in one step, so that there is a complete file at every moment.
         Aside::Linked => patiently(|| fs::rename(temp, dest)),
@@ -78,7 +95,11 @@ pub(super) fn publish(
             },
         });
     }
-    match (check(), aside) {
+    let checked = check().and_then(|()| match aside {
+        Aside::Linked | Aside::Moved if !is_agreed() => Err(changed()),
+        _ => Ok(()),
+    });
+    match (checked, aside) {
         (Err(cause), Aside::Nothing) => Err(unconfirmed(dest, cause)),
         (Err(cause), _) => Err(match patiently(|| fs::rename(&previous, dest)) {
             Ok(()) => Error::Restored {
