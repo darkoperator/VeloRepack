@@ -1,5 +1,8 @@
 //! Shows a Velociraptor offline collector's settings, changes them and saves a new collector.
 
+// Debug builds keep the console, for messages.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod backend;
 mod clock;
 mod state;
@@ -11,6 +14,7 @@ use gpui_kit::component::Theme;
 use gpui_kit::{
     AppContext as _, SharedString, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 
 use backend::Official;
 use state::AppState;
@@ -53,10 +57,25 @@ fn main() {
             });
             cx.spawn(async move |cx| {
                 if let Err(error) = window.await {
-                    eprintln!("The window can't be opened: {error}");
+                    report(&format!("The window can't be opened: {error}"));
                     cx.update(|cx| cx.quit());
                 }
             })
             .detach();
         });
+}
+
+/// Shows an error that the app has no window for. A release build has no console either.
+fn report(error: &str) {
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (error, title) = (wide(error), wide("VeloRepack"));
+    // SAFETY: both strings end in a zero and live until the call returns.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            error.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
 }

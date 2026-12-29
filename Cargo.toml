@@ -1,3 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/velorepack", "crates/velorepack-core", "xtask"]
+
+[profile.release]
+# So that no path of the computer that built the exe is in it.
+trim-paths = "all"

@@ -76,6 +76,38 @@ Read-Host 'Zip password' -MaskInput | cargo run -p velorepack-core --example con
     --extra-path 'D:\IISLogs\W3SVC2\*.log' --drives C,D,E --iis --untick Windows.System.Pslist
 ```
 
+For the upload runs, make a collector for each destination that you can test. They take no memory image, so
+that a run is shorter. The arguments go through standard input, so that no credential is on a command line. Use a
+throwaway account; the password here is plain letters and digits again.
+
+```powershell
+# U-smb. For SFTP use --upload sftp and the arguments below; the names for the others are in
+# `convert`'s error message if one is wrong.
+$zip = Read-Host 'Zip password' -MaskInput
+$arguments = @{
+    server_address = '\\server\share\folder'   # the folder must exist
+    username       = 'uploader'
+    password       = Read-Host 'Share password' -MaskInput
+} | ConvertTo-Json -Compress
+$zip, $arguments | cargo run -p velorepack-core --example convert -- `
+    <original.exe> U-smb.exe --base <base.exe> --password-stdin --upload smb `
+    --extra-path C:\VeloTest\single.txt --untick Windows.Memory.Acquisition
+
+# The arguments for SFTP. The host key is the type and the key from the server's .pub file, without
+# the comment. The private key has no passphrase.
+$arguments = @{
+    endpoint   = 'server:22'
+    user       = 'uploader'
+    path       = '/uploads'
+    privatekey = Get-Content -Raw <private key file>
+    hostkey    = 'ssh-ed25519 AAAA...'
+} | ConvertTo-Json -Compress
+```
+
+Make two more in the same way, to see the failures: `U-smb-bad.exe` with a wrong share password, and
+`U-sftp-badhost.exe` with a valid host key of the same type that belongs to another server (for example the
+public key of a key pair made with `ssh-keygen` for this).
+
 Keep what each command printed: the list of artifacts and the SHA-256. When F is made, `--iis`
 may print that a selected KAPE target (such as ServerTriage) already includes the IIS logs; the
 IIS logs are then collected through that target.
@@ -89,6 +121,7 @@ Each run uses one collector:
 | 1 and 6 | `A.exe` |
 | 2 | `B.exe` |
 | 3, 4 and 5 | `F.exe` |
+| 7 | the `U-` collectors |
 
 1. Revert to the snapshot.
 2. Copy the run's collector to `C:\Run`.
@@ -166,6 +199,19 @@ Get-ChildItem E:\, $env:TEMP, C:\Windows\Temp -Recurse -File -Force -ErrorAction
 
 Before running: `New-Item -ItemType Directory E:\VeloTemp`
 
+Also hold a log open for writing, as IIS does, to see that such a file is collected. Run this in a second
+administrator window and leave it open until the collection has ended:
+
+```powershell
+$path = 'C:\inetpub\logs\LogFiles\W3SVC1\u_ex_open.log'
+$held = [IO.File]::Open($path, 'CreateNew', 'Write', 'ReadWrite')
+$line = [Text.Encoding]::ASCII.GetBytes("marker held open`r`n")
+1..2000 | ForEach-Object { $held.Write($line, 0, $line.Length) }
+$held.Flush($true)
+(Get-ChildItem (Split-Path $path) -Filter u_ex_open.log).Length   # as the folder lists it: 0 makes this a real test
+# After the collection: $held.Dispose()
+```
+
 | Check | Result |
 |---|---|
 | Where the memory image was written while running (full path) | |
@@ -175,6 +221,8 @@ Before running: `New-Item -ItemType Directory E:\VeloTemp`
 | `single.txt` (`C:`) and `nested-d.txt` (`D:`) are in the zip | |
 | Standard IIS logs are there (`u_ex_c.log`, `u_ex_d.log`) | |
 | The custom IIS log is there (`u_ex_custom.log`) | |
+| Size that the folder listed for the log held open (0 expected) | |
+| The log held open is there (`u_ex_open.log`), with all 36,000 bytes | |
 | KAPE files from `C:`, `D:` **and** `E:` are present (for `E:`, at least `$MFT`) | |
 | `Windows.System.Pslist` has **no** result in the zip and no mention as collected in the log | |
 | Every other artifact listed when F was made has results | |
@@ -211,6 +259,38 @@ Sign in as the standard user and run the collector from a normal PowerShell.
 |---|---|
 | What happens (message, administrator prompt, or it runs) | |
 | Is a zip made? If so, how big, and what is missing compared with run 1? | |
+
+## Run 7: uploads (collectors U)
+
+The VM needs to reach the test server, and nothing else: use an internal network. Before each run, empty
+the destination folder. The uploaded files are named after the output file name; characters other than
+letters, digits and `-` become `_`.
+
+Copy this table for each destination:
+
+| Check, with the right credentials | Result |
+|---|---|
+| Destination and server software | |
+| The zip arrives at the destination | |
+| It has the same SHA-256 as the zip left in `C:\Run`, opens with the password and holds `single.txt` | |
+| The log arrives next to it (`.log`) | |
+| The zip is still in `C:\Run` afterwards | |
+| `run.log` says "Collection Complete!" and has no VQL errors | |
+| No credential appears in `run.log`, the uploaded log or the log in the zip | |
+
+| Check, wrong password (`U-smb-bad.exe`) | Result |
+|---|---|
+| Nothing arrives at the destination | |
+| `run.log` says "Failed to upload" | |
+| The zip is still in `C:\Run` and opens with the password | |
+
+| Check, wrong host key (`U-sftp-badhost.exe`) | Result |
+|---|---|
+| Nothing arrives at the destination | |
+| What `run.log` gives as the reason (it should be the host key) | |
+| The zip is still in `C:\Run` and opens with the password | |
+
+Then enter each destination in the table of the README, with the date and the server software.
 
 ## Outcome
 

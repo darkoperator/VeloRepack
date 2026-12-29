@@ -1,0 +1,198 @@
+# VeloRepack
+
+A Windows desktop app that opens a Velociraptor offline collector, shows its settings, lets you change them, and
+saves a new collector onto the official Velociraptor v0.77.6 exe (64-bit Windows). The opened collector is only read:
+it is never run and never changed.
+
+**A collector starts collecting as soon as it is run.** Never run one, old or new, on a computer where you don't want
+a collection. Read the [warnings](#warnings) before you use a saved collector in a case.
+
+## What you can change
+
+- Output folder and temp folder on the target
+- Protection of the zip: none, a password, or a certificate
+- Drives, KAPE targets, IIS logs, and extra files and folders
+- File policy (all files, skip signed executables, hashes only) and slow searches
+- Artifacts and their parameters
+- Upload destination: local zip, Amazon S3 or compatible, Google Cloud Storage, Azure, SMB, SFTP, WebDAV
+- Output file name, format, compression, CPU limit, timeouts and similar limits
+
+It can't write or edit VQL, add artifacts of your own, or add third-party tools.
+
+## First start
+
+Opening and viewing collectors works at once. Saving needs a copy of the official Velociraptor exe, and the app asks
+for it on the first start:
+
+- **Download** gets `velociraptor-v0.77.6-windows-amd64.exe.gz` (about 29 MB) from Velociraptor's releases on GitHub.
+  Nothing is downloaded until you press the button, and this is the app's only use of the network.
+- **Import** takes the same file, packed or unpacked, from disk. Use it on a computer without internet access. Use it
+  also if your network sets its proxy with a script or automatically (PAC, WPAD), or if the proxy asks for a sign-in:
+  the download only knows a proxy address entered in Windows or in an environment variable such as `HTTPS_PROXY`.
+
+Either way, the app accepts only the exact published file with a valid Rapid7 signature. It keeps it in
+`%LOCALAPPDATA%\VeloRepack\base` and checks it again before each save.
+
+## Which collectors it opens
+
+| Collector | Result |
+|---|---|
+| Windows amd64, 0.74.0 to 0.77.6 | Can be changed and saved |
+| Windows amd64, older or of unknown version | The same, with more notes to confirm |
+| Newer than 0.77.6 | View only, as saving would be a downgrade |
+| 32-bit, ARM64, or legacy build (`-legacy` in the file name) | View only. The new collector would be the standard amd64 build, which may not run on the same computers |
+| With third-party tools packed in | Can't be saved, because the tools would be lost |
+
+The app can't recognise a legacy build whose file was renamed. Collectors for other systems and generic collectors
+are not supported.
+
+## What the upgrade changes
+
+Every save goes onto v0.77.6. For an older collector the app adjusts the settings and lists what it did as upgrade
+notes. You have to tick the serious ones before saving. The main changes:
+
+- `Windows.KapeFiles.Targets` no longer exists. `Windows.Triage.Targets` replaces it, with the same drives and
+  targets. As before, it collects all matching files and runs slow searches.
+- Artifacts that were renamed are still collected. Artifacts, targets and parameters that no longer exist are
+  removed, each with a note.
+- PGP protection is no longer offered. Choose another protection before you save.
+- The collector's main query is replaced with that of v0.77.6. Custom steps in it are lost, after you confirm it.
+- Custom artifacts inside the collector are copied unchanged. They may call something that v0.77.6 doesn't have.
+
+The app compares names and parameters, not the queries inside built-in artifacts, which can behave differently in the
+new version.
+
+## Saving
+
+"Save new collector" first shows your changes, the upgrade notes and where the results go. Then you choose the file.
+The app never replaces the opened collector or the official exe, and asks before it replaces any other file. It reads
+the new file back, itself and with the official exe, and gives it its name only if both find the intended settings.
+At the end it shows the path and the SHA-256.
+
+## Warnings
+
+**Passwords and credentials in the collector are not secret.** Anyone who has the collector can recover the zip
+password and the upload credentials. Use a certificate instead of a password: the collector then holds only the public
+part. For uploads, use an account that can only upload, ideally one that expires.
+
+**Test each new collector** on a computer where a collection is wanted, before you rely on it.
+
+**The signature breaks.** Repacking breaks Rapid7's signature on the exe. Antivirus or application control may warn
+about the collector or block it. How antivirus treats these collectors has not been tested.
+
+**Temp folder.** If the folder doesn't exist on the target, or isn't on an NTFS drive, Velociraptor uses the system
+temp folder, normally on `C:`, without a warning. This was seen in tests with a missing folder and with exFAT. With a
+memory image that can write as much as the target's RAM to that drive.
+
+**Check the memory image.** On a Hyper-V machine with dynamic memory, `PhysicalMemory.dd` was empty although the
+collection reported success. The official exe did the same without VeloRepack. Always check the size of that file.
+
+**The KAPE definition differs from upstream.** The embedded `Windows.Triage.Targets` lacks one line of the published
+version, `WHERE Size > 0`. Windows can list a file as empty while a program is writing it, such as an active log, and
+that line silently skipped such files. Without it, truly empty files are collected too. If a v0.77.6 collector brings
+its own definition, that one is kept, with a note if it has the line.
+
+**Uploads**
+
+- The zip is written to the target first, so it needs the space there.
+- After a failed upload the zip stays on the target. After a successful one it stays too, unless "Delete the output
+  when done" is on.
+- **"Delete the output when done" deletes the zip and the log even if the upload failed.** With "Local zip" it leaves
+  you with nothing, unless something else copies the zip before the collector ends.
+- A folder on an SMB share must already exist.
+- Without a host key, an SFTP upload doesn't check that it reaches the right server.
+- The app checks the form of the fields, not whether they work.
+
+Destinations tested with a real upload from a saved collector:
+
+<!-- To be filled in after the upload run in docs/vm-checklist.md. -->
+
+| Destination | Real upload |
+|---|---|
+| Amazon S3 or compatible | not tested yet |
+| Google Cloud Storage | not tested yet |
+| Azure | not tested yet |
+| SMB share | not tested yet |
+| SFTP | not tested yet |
+| WebDAV | not tested yet |
+
+**What stays behind**
+
+- Velociraptor writes its command line, with the path of the exe, to the Windows Application event log each time it
+  starts. That happens on the target, and on your computer when VeloRepack has the official exe check a new collector.
+- If a save is killed (for example by a power cut), `velorepack-unfinished-*.partial` can remain in the destination
+  folder, or `velorepack-unfinished-*.previous` with the file that was being replaced. Both can hold passwords and
+  credentials. Delete them.
+- Velociraptor can leave an empty `velo_tmp_0` folder in the temp folder, on the target and on your computer.
+- Unticking a custom artifact stops it from being collected, but its definition stays in the collector.
+
+**"Headers Error" in 7-Zip.** 7-Zip can report this on the outer zip of a password-protected collection. In the test
+where it did, every file inside passed 7-Zip's own check.
+
+## For developers
+
+You need 64-bit Windows, Rust through rustup (`rust-toolchain.toml` pins the version), and the Visual Studio C++ build
+tools with a Windows SDK.
+
+```powershell
+cargo run -p velorepack                # debug build, with a console for messages
+cargo build --release -p velorepack    # target\release\velorepack.exe
+```
+
+The release exe needs no Visual C++ redistributable and contains no paths of the computer that built it.
+`crates/velorepack/resources/icon.ps1` draws the icon.
+
+### Tests
+
+```powershell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Tests that need real files are ignored by default. No exe goes into git; the tests find the files through these
+variables, which must hold full paths:
+
+| Variable | File |
+|---|---|
+| `VELOREPACK_BASE_EXE` | the official v0.77.6 Windows amd64 exe |
+| `VELOREPACK_BASE_GZ` | the same release as downloaded, `.exe.gz` |
+| `VELOREPACK_SAMPLE` | a working collector. Some tests expect the original one: version 0.74.5 with 17 artifacts |
+| `VELOREPACK_INTENDED` | the settings of a collector as JSON, as they were given to `config repack` |
+| `VELOREPACK_READBACK` | what `config show --embedded_config` prints for that collector |
+
+```powershell
+cargo test --workspace -- --ignored
+```
+
+This also downloads the release once; add `--skip downloads_the_real_release` to stay offline. One test needs Windows' own
+`ssh-keygen`. No test runs a collector: they only read them, and run the official exe with explicit arguments.
+
+### Moving to a newer Velociraptor
+
+1. Change the release in `crates/velorepack-core/src/base/mod.rs`: `PIN` (address, both hashes, size) and `EXE_NAME`.
+   Take the hash of the `.gz` from the release page.
+2. In `xtask/src/main.rs`, change `BASE_SHA256` and `BASE_TAG`, and add the new releases to `TAGS`.
+3. Regenerate the data, then read the diff of `crates/velorepack-core/data`:
+
+   ```powershell
+   cargo xtask gen-data --base <new exe> --old-base <0.74.5 exe> --triage <Velociraptor_Triage zip>
+   ```
+
+   It gets the main queries of each release from GitHub. It stops if the triage definition no longer has exactly one
+   `WHERE Size > 0` line where it expects it.
+4. Search for the old version number: tests, error texts and this file name it.
+5. Run all tests, the ignored ones too.
+6. Go through [docs/vm-checklist.md](docs/vm-checklist.md) in a disposable VM. Tests alone don't show that a collector
+   collects.
+
+### Layout
+
+| Path | Content |
+|---|---|
+| `crates/velorepack-core` | everything except drawing: reading, upgrading, editing and saving collectors, and the official exe |
+| `crates/velorepack-core/data` | generated data: artifact catalog, triage definition, main queries |
+| `crates/velorepack-core/examples/convert.rs` | command line tool that makes the collectors for the VM test |
+| `crates/velorepack` | the app: state in `state`, screens in `view` |
+| `xtask` | `gen-data` |
+| `docs` | design, plan and VM checklist |
