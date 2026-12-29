@@ -756,6 +756,17 @@ fn the_way_out_of_the_setup_is_in_view_in_a_small_window(cx: &mut TestAppContext
     assert!(ui.there("open"));
 }
 
+/// With room to spare they follow the text, and don't move to the bottom of the window.
+#[gpui_kit::test]
+fn the_buttons_of_the_setup_stay_with_its_text(cx: &mut TestAppContext) {
+    let world = World::with(Stored::Nothing);
+    let mut ui = Ui::showing(cx, 1200., AppState::new(Arc::new(world.clone())));
+    ui.app.update(ui.cx, |app, cx| app.check_base(cx));
+    ui.settle();
+    let bottom = ui.frame(|window, _| window.find("base-back").bounds().bottom());
+    assert!(bottom < px(800.), "{bottom:?}");
+}
+
 #[gpui_kit::test]
 fn a_present_base_is_not_asked_for(cx: &mut TestAppContext) {
     let mut ui = Ui::started(cx, &World::with(Stored::Good));

@@ -113,6 +113,7 @@ impl AppState {
             .child(
                 v_flex()
                     .w_full()
+                    .h_auto()
                     .min_h_0()
                     .flex_initial()
                     .px_6()
