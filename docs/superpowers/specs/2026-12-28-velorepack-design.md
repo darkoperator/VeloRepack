@@ -247,6 +247,9 @@ too. A collector's own definition that is kept is not altered, but gets a note i
 
 If any step fails, delete the temporary file and leave everything else as it was.
 
+A file that is being replaced is kept beside the new one as `.previous` until the last check has passed. If the app is
+killed meanwhile, that can be its only copy, so nothing may advise deleting it before the destination was checked.
+
 ## Base exe and catalog
 
 - On first run the app offers to download the pinned release, or to import an exe the user already has for

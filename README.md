@@ -120,9 +120,14 @@ Destinations tested with a real upload from a saved collector:
 
 - Velociraptor writes its command line, with the path of the exe, to the Windows Application event log each time it
   starts. That happens on the target, and on your computer when VeloRepack has the official exe check a new collector.
-- If a save is killed (for example by a power cut), `velorepack-unfinished-*.partial` can remain in the destination
-  folder, or `velorepack-unfinished-*.previous` with the file that was being replaced. Both can hold passwords and
-  credentials. Delete them.
+- If a save is killed (for example by a power cut), two files can remain in the destination folder. Both can hold
+  passwords and credentials. `velorepack-unfinished-*.partial` is the unfinished new collector: don't use it.
+  `velorepack-unfinished-*.previous` is the file that was being replaced, and **it can be the only copy left**.
+  Before you delete either:
+  1. Check that the file you were saving to exists and is the one you want.
+  2. If it isn't there, rename `.previous` back to that name. If it is there but you want the old one, move it away
+     first.
+  3. Only then delete what is left over.
 - Velociraptor can leave an empty `velo_tmp_0` folder in the temp folder, on the target and on your computer.
 - Unticking a custom artifact stops it from being collected, but its definition stays in the collector.
 
