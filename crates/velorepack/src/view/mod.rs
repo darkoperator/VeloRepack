@@ -98,6 +98,7 @@ impl AppState {
             )
             .child(open_button(cx).primary())
             .children(self.base_line(cx))
+            .child(about_button(cx))
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().w_full().max_w(px(560.)).child(banner(
                     "error",
@@ -289,7 +290,13 @@ fn header(doc: &Doc, cx: &mut Context<AppState>) -> impl IntoElement {
                         .child(version),
                 ),
         )
-        .child(open_button(cx))
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .gap_2()
+                .child(about_button(cx))
+                .child(open_button(cx)),
+        )
 }
 
 /// The header or the footer.
@@ -320,6 +327,16 @@ fn loading(what: String, cx: &mut Context<AppState>) -> impl IntoElement {
                     cx.notify();
                 })),
         )
+}
+
+fn about_button(cx: &mut Context<AppState>) -> Button {
+    Button::new("about")
+        .ghost()
+        .label("About")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.about();
+            cx.notify();
+        }))
 }
 
 fn open_button(cx: &mut Context<AppState>) -> Button {

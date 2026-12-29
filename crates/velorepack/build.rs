@@ -30,6 +30,7 @@ FILETYPE 1
       VALUE "FileDescription", "{description}"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "velorepack"
+      VALUE "LegalCopyright", "(C) 2026 the VeloRepack authors. AGPL-3.0-or-later, see About."
       VALUE "OriginalFilename", "velorepack.exe"
       VALUE "ProductName", "VeloRepack"
       VALUE "ProductVersion", "{version}"

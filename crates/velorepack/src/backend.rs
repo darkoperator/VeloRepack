@@ -8,12 +8,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 
 use velorepack_core::Error;
-use velorepack_core::base::{BaseExe, BaseStore};
+use velorepack_core::base::{BaseExe, BaseStore, app_folder};
 use velorepack_core::catalog::Catalog;
 use velorepack_core::config::CollectorConfig;
 use velorepack_core::save::{IfExists, SaveRequest, Saved, estimate, save};
 use velorepack_core::settings::Settings;
 use velorepack_core::upgrade::Note;
+
+use crate::legal::LegalText;
 
 /// Work for a background thread. It may block.
 pub type Job<T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
@@ -54,6 +56,8 @@ pub trait Backend: Send + Sync {
     /// The bytes that the settings need and those available.
     fn estimate(&self, config: CollectorConfig, settings: Settings) -> Job<(usize, usize)>;
     fn save(&self, order: Order) -> Job<Saved>;
+    /// Writes the text to a file that Windows can open.
+    fn legal_file(&self, text: LegalText) -> Job<PathBuf>;
 }
 
 /// The official exe in its store on this computer.
@@ -115,5 +119,9 @@ impl Backend for Official {
             let base = stored(store)?;
             save(&base.bytes()?, &base, Catalog::builtin(), order.request())
         })
+    }
+
+    fn legal_file(&self, text: LegalText) -> Job<PathBuf> {
+        Box::pin(async move { Ok(text.write_to(&app_folder()?.join("licences"))?) })
     }
 }

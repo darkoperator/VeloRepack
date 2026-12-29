@@ -65,6 +65,19 @@ struct Temp {
 /// For an import, which can't be cancelled.
 static NEVER: AtomicBool = AtomicBool::new(false);
 
+/// `%LOCALAPPDATA%\VeloRepack`
+pub fn app_folder() -> Result<PathBuf, Error> {
+    app_folder_in(std::env::var_os("LOCALAPPDATA"))
+}
+
+fn app_folder_in(local_app_data: Option<OsString>) -> Result<PathBuf, Error> {
+    let root = local_app_data
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or(Error::NoAppData)?;
+    Ok(root.join("VeloRepack"))
+}
+
 impl BaseStore {
     /// `%LOCALAPPDATA%\VeloRepack\base`
     pub fn default_location() -> Result<Self, Error> {
@@ -72,11 +85,7 @@ impl BaseStore {
     }
 
     fn under(local_app_data: Option<OsString>) -> Result<Self, Error> {
-        let root = local_app_data
-            .map(PathBuf::from)
-            .filter(|root| root.is_absolute())
-            .ok_or(Error::NoAppData)?;
-        Ok(Self::at(root.join("VeloRepack").join("base")))
+        Ok(Self::at(app_folder_in(local_app_data)?.join("base")))
     }
 
     pub fn at(dir: PathBuf) -> Self {

@@ -1,4 +1,4 @@
-//! The dialog over the window: what a save will do, how it went, and unsaved changes.
+//! The dialog over the window: what a save will do, how it went, unsaved changes, and the licence.
 
 use std::mem::{Discriminant, discriminant};
 
@@ -22,6 +22,7 @@ use super::section::{check, muted};
 use super::upload::destination_title;
 use super::{Tone, banner, grouped, message, text};
 use crate::clock;
+use crate::legal::LegalText;
 use crate::state::AppState;
 use crate::state::saving::{Dialog, Next, Replace};
 
@@ -29,6 +30,14 @@ const SIGNATURE: &str = "Repacking breaks Rapid7's signature on the exe. Antivir
                          control may warn about the new collector or block it.";
 const TEST_IT: &str = "Test this collector before you rely on it. Don't run it on this computer \
                        unless you want to collect from it.";
+
+const LICENCE: &str = "Copyright © 2026 the VeloRepack authors. This is free software: you may pass \
+                       it on and change it under the GNU Affero General Public License, version 3 \
+                       or later. Whoever you give it to must be able to get its source code. It \
+                       comes without any warranty.";
+const OTHERS: &str = "It contains artifact definitions and queries of Velociraptor, Copyright © \
+                      2019-2025 Rapid7 Inc., under the same licence, and software of others under \
+                      their own. VeloRepack is not a product of Rapid7.";
 
 /// Where the keyboard goes while a dialog is shown, and where it was before.
 pub struct DialogFocus {
@@ -105,6 +114,11 @@ impl AppState {
                         this.child("Your changes are still here.")
                     }),
                 buttons().child(close_button("Close", cx).primary()),
+            ),
+            Dialog::About(error) => (
+                "About VeloRepack",
+                about_body(error.as_deref(), cx),
+                about_buttons(cx),
             ),
             Dialog::Unsaved(next) => {
                 let question = match next {
@@ -395,6 +409,38 @@ fn saved_buttons(saved: &Saved, cx: &mut Context<AppState>) -> Div {
                 .on_click(move |_, _, cx| cx.reveal_path(&path)),
         )
         .child(close_button("Done", cx).primary())
+}
+
+fn about_body(error: Option<&str>, cx: &App) -> Div {
+    let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+    v_flex()
+        .gap_3()
+        .child(text("about-version", version.into()))
+        .child(text("about-licence", LICENCE.into()).text_sm())
+        .child(text("about-others", OTHERS.into()).text_sm())
+        .children(error.map(|error| message("about-error", Tone::Error, error.to_owned(), cx)))
+}
+
+fn about_buttons(cx: &mut Context<AppState>) -> Div {
+    let show = |id, label, text, cx: &mut Context<AppState>| {
+        Button::new(id)
+            .label(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.show_legal_text(text, cx)))
+    };
+    buttons()
+        .child(show(
+            "about-show-licence",
+            "Licence",
+            LegalText::Licence,
+            cx,
+        ))
+        .child(show(
+            "about-show-others",
+            "Third-party notices",
+            LegalText::ThirdParties,
+            cx,
+        ))
+        .child(close_button("Close", cx).primary())
 }
 
 fn unsaved_buttons(cx: &mut Context<AppState>) -> Div {

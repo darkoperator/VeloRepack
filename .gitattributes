@@ -1,0 +1,4 @@
+# Compiled into the exe, so the same on every computer.
+LICENSE text eol=lf
+THIRD-PARTY-NOTICES.txt -text
+about.hbs text eol=lf

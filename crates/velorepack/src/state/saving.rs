@@ -14,6 +14,7 @@ use super::base::Status;
 use super::{AppState, Doc, Screen};
 use crate::backend::Order;
 use crate::clock;
+use crate::legal::LegalText;
 
 pub const PASSWORD_WARNING: &str = "Anyone holding this collector can recover this password.";
 pub const CREDENTIAL_WARNING: &str = "Anyone holding this collector can recover these credentials. Use an account \
@@ -35,6 +36,8 @@ pub enum Dialog {
     Failed(String),
     /// Whether to give up unsaved changes.
     Unsaved(Next),
+    /// The app and its licence, and why a text can't be shown.
+    About(Option<String>),
 }
 
 pub struct Replace {
@@ -376,6 +379,38 @@ impl AppState {
             }
             Err(error) => Some(Dialog::Failed(error.to_string())),
         };
+    }
+
+    /// Shows what the app is and under which licence.
+    pub fn about(&mut self) {
+        if self.dialog.is_none() {
+            self.dialog = Some(Dialog::About(None));
+        }
+    }
+
+    /// Opens the text in the program that Windows has for text files.
+    pub fn show_legal_text(&mut self, text: LegalText, cx: &mut Context<Self>) {
+        let Some(backend) = &self.backend else {
+            return;
+        };
+        let write = cx.background_spawn(backend.legal_file(text));
+        cx.spawn(async move |this, cx| {
+            let written = write.await;
+            let _ = this.update(cx, |app, cx| {
+                let error = match written {
+                    Ok(path) => {
+                        cx.open_with_system(&path);
+                        None
+                    }
+                    Err(error) => Some(format!("The text can't be shown: {error}")),
+                };
+                if let Some(Dialog::About(shown)) = &mut app.dialog {
+                    *shown = error;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn close_dialog(&mut self) {

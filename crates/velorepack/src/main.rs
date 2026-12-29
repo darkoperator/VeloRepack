@@ -5,6 +5,7 @@
 
 mod backend;
 mod clock;
+mod legal;
 mod state;
 mod view;
 

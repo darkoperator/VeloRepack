@@ -16,6 +16,7 @@ use velorepack_core::upgrade::{Note, Severity};
 
 use super::*;
 use crate::backend::{Backend, Job, Official, OnProgress, Order};
+use crate::legal::LegalText;
 use crate::state::base::Status;
 use crate::state::saving::{CREDENTIAL_WARNING, Dialog, PASSWORD_WARNING, QUERY_WARNING};
 
@@ -163,6 +164,14 @@ impl Backend for World {
         })
     }
 
+    fn legal_file(&self, text: LegalText) -> Job<PathBuf> {
+        let world = self.clone();
+        Box::pin(async move {
+            world.turn().await?;
+            Ok(text.file_name().into())
+        })
+    }
+
     fn save(&self, order: Order) -> Job<Saved> {
         let world = self.clone();
         Box::pin(async move {
@@ -278,6 +287,36 @@ impl<'a> Ui<'a> {
     fn words(&mut self, id: impl Into<ElementId>) -> String {
         self.frame(|window, _| window.find(id).label().unwrap_or_default().to_owned())
     }
+}
+
+#[gpui_kit::test]
+fn about_shows_the_licence_texts(cx: &mut TestAppContext) {
+    let (world, folder) = (World::with(Stored::Good), Folder::new());
+    let mut ui = Ui::started(cx, &world);
+    for has_collector in [false, true] {
+        if has_collector {
+            ui.open(folder.path("collector.exe"));
+        }
+        ui.click("about");
+        assert!(ui.words("about-licence").contains("without any warranty"));
+        assert!(ui.words("about-others").contains("Rapid7"));
+        ui.click("about-show-licence");
+        assert_eq!(ui.cx.opened_path(), Some("LICENSE.txt".into()));
+        ui.click("about-show-others");
+        assert_eq!(ui.cx.opened_path(), Some("THIRD-PARTY-NOTICES.txt".into()));
+        ui.click("dialog-close");
+        assert!(!ui.there("dialog"));
+    }
+
+    ui.click("about");
+    world.set(|parts| parts.error = Some(Error::NoAppData));
+    ui.click("about-show-licence");
+    let error = format!("The text can't be shown: {}", Error::NoAppData);
+    assert_eq!(ui.words("about-error"), error);
+    ui.click("about-show-licence");
+    assert!(!ui.there("about-error"));
+    ui.frame(|window, cx| window.press("escape", cx));
+    assert!(!ui.there("dialog"));
 }
 
 #[gpui_kit::test]

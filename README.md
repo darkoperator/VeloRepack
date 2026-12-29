@@ -157,6 +157,19 @@ permissions or https.
 **"Headers Error" in 7-Zip.** 7-Zip can report this on the outer zip of a password-protected collection. In the test
 where it did, every file inside passed 7-Zip's own check.
 
+## Licence
+
+VeloRepack is free software under the [GNU Affero General Public License](LICENSE), version 3 or later, like
+Velociraptor, whose artifact definitions and queries it contains. It comes without any warranty. It is not a product of
+Rapid7.
+
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) lists everything of others in the exe. Both texts are also inside the
+exe, under "About".
+
+**If you give the exe to someone, they must be able to get the source code of that version**, for example through access
+to this repository or as a zip next to the exe. A saved collector is a copy of the official Velociraptor exe with other
+settings, so Velociraptor's licence applies when you pass one on.
+
 ## For developers
 
 You need 64-bit Windows, Rust through rustup (`rust-toolchain.toml` pins the version), and the Visual Studio C++ build
@@ -196,6 +209,19 @@ cargo test --workspace -- --ignored
 This also downloads the release once; add `--skip downloads_the_real_release` to stay offline. One test needs Windows' own
 `ssh-keygen`. No test runs a collector: they only read them, and run the official exe with explicit arguments.
 
+### Third-party notices
+
+After any change to the dependencies, and when the embedded data comes from other releases, generate the notices again
+and commit them. This needs `cargo install cargo-about` (made with 0.9.3) and the internet:
+
+```powershell
+cargo about generate --locked -m crates/velorepack/Cargo.toml -c about.toml about.hbs -o THIRD-PARTY-NOTICES.txt
+```
+
+It stops at a licence that `about.toml` doesn't accept. Check that a new one is compatible with the AGPL before you add
+it. A test fails if a crate has no copyright line: add its text to `about.toml`, like the others there. What isn't a
+crate (Velociraptor, KapeFiles, the icons, Rust itself) is in `about.hbs`.
+
 ### Moving to a newer Velociraptor
 
 1. Change the release in `crates/velorepack-core/src/base/mod.rs`: `PIN` (address, both hashes, size) and `EXE_NAME`.
@@ -209,9 +235,10 @@ This also downloads the release once; add `--skip downloads_the_real_release` to
 
    It gets the main queries of each release from GitHub. It stops if the triage definition no longer has exactly one
    `WHERE Size > 0` line where it expects it.
-4. Search for the old version number: tests, error texts and this file name it.
-5. Run all tests, the ignored ones too.
-6. Go through [docs/vm-checklist.md](docs/vm-checklist.md) in a disposable VM. Tests alone don't show that a collector
+4. Update the releases and years in `about.hbs`, and generate the notices again.
+5. Search for the old version number: tests, error texts and this file name it.
+6. Run all tests, the ignored ones too.
+7. Go through [docs/vm-checklist.md](docs/vm-checklist.md) in a disposable VM. Tests alone don't show that a collector
    collects.
 
 ### Layout
