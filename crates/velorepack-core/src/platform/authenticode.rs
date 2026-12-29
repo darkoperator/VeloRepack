@@ -147,7 +147,7 @@ mod tests {
         let file = File::options()
             .read(true)
             .write(true)
-            .share_mode(super::super::FILE_SHARE_READ)
+            .share_mode(1)
             .open(&path)
             .unwrap();
         assert_eq!(

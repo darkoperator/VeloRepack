@@ -4,6 +4,8 @@ use crate::config::CollectorConfig;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 use tempfile::TempDir;
@@ -66,6 +68,7 @@ fn ready_detects_tampering() {
 }
 
 /// Opens a file the way a rename does: others may do anything, but not refuse its deletion.
+#[cfg(windows)]
 fn open_like_a_rename(path: &Path) -> File {
     const DELETE: u32 = 0x0001_0000;
     const SHARE_ALL: u32 = 7;
@@ -73,7 +76,7 @@ fn open_like_a_rename(path: &Path) -> File {
     options.access_mode(DELETE).share_mode(SHARE_ALL);
     options.open(path).unwrap()
 }
-
+#[cfg(windows)]
 #[test]
 fn the_end_of_a_move_is_waited_for() {
     let (_dir, store) = store();
@@ -96,7 +99,7 @@ fn the_end_of_a_move_is_waited_for() {
         assert!(matches!(result, Err(Error::BaseTampered)), "{result:?}");
     }
 }
-
+#[cfg(windows)]
 #[test]
 fn a_base_that_stays_locked_is_an_error() {
     let (_dir, store) = store();
@@ -106,18 +109,19 @@ fn a_base_that_stays_locked_is_an_error() {
     let _moving = open_like_a_rename(&path);
     let result = store.ready();
     assert!(
-        matches!(&result, Err(Error::Io(e)) if is_sharing_violation(e)),
+        matches!(&result, Err(Error::Io(e)) if is_in_use(e)),
         "{result:?}"
     );
 }
 
 #[test]
 fn default_location_needs_local_app_data() {
-    for missing in [None, Some(OsString::new()), Some("relative".into())] {
+    for missing in [None, Some(PathBuf::new()), Some("relative".into())] {
         assert!(matches!(BaseStore::under(missing), Err(Error::NoAppData)));
     }
-    let store = BaseStore::under(Some(r"C:\Data".into())).unwrap();
-    assert_eq!(store.dir, Path::new(r"C:\Data\VeloRepack\base"));
+    let root = std::env::temp_dir();
+    let store = BaseStore::under(Some(root.clone())).unwrap();
+    assert_eq!(store.dir, root.join("VeloRepack").join("base"));
 }
 
 #[test]
@@ -157,14 +161,16 @@ fn import_reports_missing_and_locked_files() {
     let (dir, store) = store();
     let path = dir.path().join("velociraptor.exe");
     assert!(matches!(store.import(&path), Err(Error::Io(_))));
+    #[cfg(windows)]
     let _writer = File::create(&path).unwrap();
+    #[cfg(windows)]
     match store.import(&path) {
         // ERROR_SHARING_VIOLATION; the message itself is in the language of Windows.
         Err(Error::Io(e)) => assert_eq!(e.raw_os_error(), Some(32)),
         other => panic!("expected an I/O error, got {other:?}"),
     }
 }
-
+#[cfg(windows)]
 #[test]
 fn the_right_hash_is_not_enough_without_a_signature() {
     let (_dir, store) = store();
@@ -268,7 +274,7 @@ fn cleans_only_old_unused_leftovers() {
     assert_eq!(left, ["other.tmp", "partial-new.tmp"]);
     assert!(in_use.path.exists());
 }
-
+#[cfg(windows)]
 #[test]
 fn a_locked_file_cannot_be_changed_or_swapped() {
     let dir = tempfile::tempdir().unwrap();

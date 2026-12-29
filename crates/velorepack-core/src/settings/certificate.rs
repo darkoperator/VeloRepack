@@ -3,12 +3,16 @@
 //! It encrypts the zip with a password it makes up, and stores that only encrypted for the
 //! certificate. If that fails it goes on without, and nobody can ever open the zip.
 
-use std::ptr::null;
+// The tests on Windows compare both.
+#[cfg(any(target_os = "macos", test))]
+mod portable;
+#[cfg(windows)]
+mod windows;
 
-use windows_sys::Win32::Security::Cryptography::{
-    CERT_CONTEXT, CERT_INFO, CertCreateCertificateContext, CertFreeCertificateContext,
-    CertGetPublicKeyLength, CertVerifyTimeValidity, X509_ASN_ENCODING,
-};
+#[cfg(target_os = "macos")]
+use portable::facts;
+#[cfg(windows)]
+use windows::facts;
 
 use super::pem::{decoded, der_sequence, first_block, is_der, is_der_names};
 
@@ -33,14 +37,14 @@ pub(super) fn check(pem: &str) -> Result<Certificate, String> {
 
 fn read(pem: &str) -> Result<Certificate, String> {
     let der = first_certificate(pem).ok_or(DAMAGED)?;
-    let certificate = Context::new(&der).ok_or(DAMAGED)?;
+    let certificate = facts(&der).ok_or(DAMAGED)?;
     if !certificate.is_rsa() {
         return Err(NOT_RSA.into());
     }
     if !certificate.suits_go() {
         return Err(DAMAGED.into());
     }
-    let bits = certificate.key_bits();
+    let bits = certificate.key_bits;
     if bits < MIN_BITS {
         return Err(format!(
             "The RSA key of this certificate has only {bits} bits. That can be too short to \
@@ -48,7 +52,7 @@ fn read(pem: &str) -> Result<Certificate, String> {
         ));
     }
     Ok(Certificate {
-        is_expired: certificate.is_expired(),
+        is_expired: certificate.is_expired,
     })
 }
 
@@ -66,87 +70,45 @@ fn first_certificate(mut pem: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// A certificate as Windows reads it.
-struct Context(*const CERT_CONTEXT);
+/// What matters about a certificate.
+#[derive(Debug, PartialEq)]
+struct Facts {
+    /// The kind of the key, in dots and numbers.
+    algorithm: String,
+    /// What follows the kind, in DER.
+    parameters: Vec<u8>,
+    /// The key in DER.
+    key: Vec<u8>,
+    key_bits: u32,
+    is_serial_negative: bool,
+    /// The kind and the content of each.
+    extensions: Vec<(String, Vec<u8>)>,
+    is_expired: bool,
+}
 
-impl Context {
-    fn new(der: &[u8]) -> Option<Self> {
-        let len = der.len().try_into().ok()?;
-        // SAFETY: the pointer and the length describe `der`, of which Windows makes a copy.
-        let context = unsafe { CertCreateCertificateContext(X509_ASN_ENCODING, der.as_ptr(), len) };
-        (!context.is_null()).then_some(Self(context))
-    }
-
-    fn info(&self) -> &CERT_INFO {
-        // SAFETY: the context is valid until it is dropped, and always has this part.
-        unsafe { &*(*self.0).pCertInfo }
-    }
-
+impl Facts {
     /// Whether the key is of the kind that can encrypt; RSA-PSS keys only sign.
     fn is_rsa(&self) -> bool {
-        const RSA: &[u8] = b"1.2.840.113549.1.1.1\0";
-        let kind = self.info().SubjectPublicKeyInfo.Algorithm.pszObjId;
-        // SAFETY: Windows ends the text with a zero, at which the comparison stops at the latest.
-        !kind.is_null()
-            && RSA
-                .iter()
-                .enumerate()
-                .all(|(i, byte)| unsafe { *kind.add(i) } == *byte)
+        self.algorithm == "1.2.840.113549.1.1.1"
     }
 
     /// Go refuses an RSA key whose algorithm lacks the empty parameters or whose numbers are not
     /// in DER, a serial number below zero, and extensions that it can't read.
     fn suits_go(&self) -> bool {
-        let info = self.info();
-        let parameters = &info.SubjectPublicKeyInfo.Algorithm.Parameters;
-        let key = &info.SubjectPublicKeyInfo.PublicKey;
-        // SAFETY: each pointer is valid for the length beside it as long as the context is, and
-        // is not used if that is zero.
-        let bytes = |data: *const u8, len: u32| match len {
-            0 => &[][..],
-            _ => unsafe { std::slice::from_raw_parts(data, len as usize) },
-        };
-        let extensions = match info.cExtension {
-            0 => &[][..],
-            // SAFETY: as above.
-            count => unsafe { std::slice::from_raw_parts(info.rgExtension, count as usize) },
-        };
         // The content of an extension of the standard is DER as well. Others can hold anything, and
         // Go doesn't look inside.
-        let has_sound_extensions = extensions.iter().all(|extension| {
-            // SAFETY: Windows ends the text with a zero.
-            let kind = unsafe { std::ffi::CStr::from_ptr(extension.pszObjId.cast()) };
-            let value = bytes(extension.Value.pbData, extension.Value.cbData);
-            match kind.to_bytes() {
+        let has_sound_extensions = self.extensions.iter().all(|(kind, value)| {
+            match kind.as_str() {
                 // The other names of the subject.
-                b"2.5.29.17" => is_der_names(value),
-                b"1.3.6.1.5.5.7.1.1" => is_der(value),
-                kind => !kind.starts_with(b"2.5.29.") || is_der(value),
+                "2.5.29.17" => is_der_names(value),
+                "1.3.6.1.5.5.7.1.1" => is_der(value),
+                kind => !kind.starts_with("2.5.29.") || is_der(value),
             }
         });
-        // Windows turns the number around, so its sign is in the last byte.
-        let serial = bytes(info.SerialNumber.pbData, info.SerialNumber.cbData);
-        bytes(parameters.pbData, parameters.cbData) == [5, 0]
-            && is_der(bytes(key.pbData, key.cbData))
+        self.parameters == [5, 0]
+            && is_der(&self.key)
             && has_sound_extensions
-            && serial.last().is_none_or(|byte| *byte < 0x80)
-    }
-
-    fn key_bits(&self) -> u32 {
-        // SAFETY: the key belongs to the context, which is valid.
-        unsafe { CertGetPublicKeyLength(X509_ASN_ENCODING, &self.info().SubjectPublicKeyInfo) }
-    }
-
-    fn is_expired(&self) -> bool {
-        // SAFETY: the context is valid. Without a time, Windows compares with the present.
-        unsafe { CertVerifyTimeValidity(null(), self.info()) > 0 }
-    }
-}
-
-impl Drop for Context {
-    fn drop(&mut self) {
-        // SAFETY: the context was made in `new` and is freed only here.
-        unsafe { CertFreeCertificateContext(self.0) };
+            && !self.is_serial_negative
     }
 }
 
@@ -245,6 +207,9 @@ mod tests {
         let extension = [0, 4, all, all + 2, basic - 4, basic + 6];
         let mut negative = good.clone();
         negative[serial] |= 0x80;
+        let mut high_serial = good.clone();
+        high_serial[serial] = 0;
+        high_serial[serial + 1] |= 0x80;
         vec![
             ("good", RSA_CERTIFICATE.into(), true),
             ("CRLF", RSA_CERTIFICATE.replace('\n', "\r\n"), true),
@@ -258,6 +223,11 @@ mod tests {
             (
                 "another block ahead",
                 format!("{}{RSA_CERTIFICATE}", pem("X509 CRL", &[0x30, 0])),
+                true,
+            ),
+            (
+                "serial number with its highest bit set",
+                pem("CERTIFICATE", &high_serial),
                 true,
             ),
             ("EC", EC_CERTIFICATE.into(), false),
@@ -330,6 +300,23 @@ mod tests {
         for (name, pem, is_usable) in cases() {
             assert_eq!(check(&pem).is_ok(), is_usable, "{name}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn both_readers_find_the_same() {
+        let mut compared = 0;
+        for (name, pem, _) in cases() {
+            let Some(der) = first_certificate(&pem) else {
+                continue;
+            };
+            // Windows reads some that are damaged, and Go doesn't.
+            let usable = |facts: Option<Facts>| facts.filter(Facts::suits_go);
+            let ours = usable(portable::facts(&der));
+            assert_eq!(ours, usable(windows::facts(&der)), "{name}");
+            compared += usize::from(ours.is_some());
+        }
+        assert!(compared > 5, "{compared}");
     }
 
     #[test]

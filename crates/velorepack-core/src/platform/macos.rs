@@ -1,0 +1,142 @@
+use std::ffi::CString;
+use std::fs::{self, File, Metadata};
+use std::io::{self, ErrorKind};
+use std::os::macos::fs::MetadataExt as _;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// `~/Library/Application Support`
+pub(crate) fn app_data_root() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(home.join("Library").join("Application Support"))
+}
+
+/// Opens a file to read it. macOS has no lock that every program respects, so whoever relies on
+/// the contents has to check them again afterwards.
+pub(crate) fn open_locked(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+/// Creates a file that no other user can read, as it may be about to hold passwords.
+pub(crate) fn create_locked(path: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+/// Opens a file to read it. Whether somebody else can write to it is not known on macOS.
+pub(crate) fn open_unwritable(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+/// macOS lets files that are in use be replaced and deleted.
+pub(crate) fn is_in_use(_: &io::Error) -> bool {
+    false
+}
+
+/// macOS has no error for this.
+pub(crate) fn is_antivirus(_: &io::Error) -> bool {
+    false
+}
+
+/// There is no window to keep a program from opening.
+pub(crate) fn prepare(_: &mut Command) {}
+
+/// Always `None`: macOS can't check the signature of a Windows exe.
+pub(crate) fn signed_by(_: &str, _: &File, _: &Path) -> Option<bool> {
+    None
+}
+
+/// Whether reading the file makes macOS fetch it first, as with files kept in iCloud.
+pub fn needs_download(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|file| is_dataless(file.st_flags()))
+}
+
+fn is_dataless(flags: u32) -> bool {
+    const SF_DATALESS: u32 = 0x4000_0000;
+    flags & SF_DATALESS != 0
+}
+
+/// Renames a file, and fails if `to` exists. This is one step, except on disks that can't do that.
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let zero_ended = |path: &Path| CString::new(path.as_os_str().as_bytes());
+    let (from_c, to_c) = (zero_ended(from)?, zero_ended(to)?);
+    // SAFETY: both strings end in a zero and live until the call returns.
+    if unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ENOTSUP | libc::EINVAL) => rename_looking(from, to),
+        _ => Err(error),
+    }
+}
+
+/// For disks without exclusive renames. A file that another program puts at `to` between the look
+/// and the renaming is lost.
+fn rename_looking(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether both paths lead to one file or folder. False if either does not exist.
+pub(crate) fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    let found = |path: &Path| match fs::metadata(path) {
+        Ok(file) => Ok(Some(identity(&file))),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(e),
+    };
+    let (a, b) = (found(a)?, found(b)?);
+    Ok(a.is_some() && a == b)
+}
+
+/// Device and inode, the same for all hard links to a file.
+fn identity(file: &Metadata) -> (u64, u64) {
+    (file.dev(), file.ino())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn new_files_are_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = create_locked(&dir.path().join("a")).unwrap();
+        let mode = file.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn renames_without_support_look_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        fs::write(&from, "new").unwrap();
+        fs::write(&to, "old").unwrap();
+        let error = rename_looking(&from, &to).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&from).unwrap(), b"new");
+        assert_eq!(fs::read(&to).unwrap(), b"old");
+
+        fs::remove_file(&to).unwrap();
+        rename_looking(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        assert!(!from.exists());
+    }
+
+    #[test]
+    fn files_that_must_be_downloaded_are_recognised() {
+        assert!(is_dataless(0x4000_0020));
+        // Compressed and hidden.
+        assert!(!is_dataless(0x8020));
+    }
+}

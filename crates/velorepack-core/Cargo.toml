@@ -22,8 +22,17 @@ sha2 = "0.11.3"
 tempfile = "3.27.0"
 thiserror = "2.0.27"
 ureq = { version = "3.6.1", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+x509-cert = { version = "0.3.2", default-features = false, features = ["hazmat", "std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+x509-cert = { version = "0.3.2", default-features = false, features = ["hazmat", "std"] }
 
 # So that `cargo test` also runs the example's tests.
 [[example]]

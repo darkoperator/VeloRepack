@@ -3,7 +3,6 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -12,10 +11,9 @@ use std::time::{Duration, Instant};
 
 use crate::Error;
 use crate::container::MAX_PLAIN;
+use crate::platform::prepare;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
-/// Win32 `CREATE_NO_WINDOW`.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Has the official exe print the settings inside `collector`. The caller has
 /// checked `exe` and keeps it locked. The collector is only read.
@@ -65,13 +63,13 @@ impl Drop for KillOnDrop {
 /// Runs the command to its end and returns its stdout. Neither output stream ever
 /// becomes part of an error, because both may contain passwords.
 fn capture(mut command: Command, timeout: Duration, max_len: usize) -> Result<Vec<u8>, Error> {
+    prepare(&mut command);
     let deadline = Instant::now() + timeout;
     let mut child = KillOnDrop(
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
             .spawn()?,
     );
     let stdout = child.0.stdout.take().expect("stdout is piped");
@@ -114,9 +112,17 @@ fn capture(mut command: Command, timeout: Duration, max_len: usize) -> Result<Ve
 mod tests {
     use super::*;
 
-    fn cmd(script: &str) -> Command {
+    #[cfg(windows)]
+    fn shell(script: &str) -> Command {
         let mut command = Command::new("cmd");
         command.args(["/d", "/c", script]);
+        command
+    }
+
+    #[cfg(target_os = "macos")]
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
         command
     }
 
@@ -153,15 +159,23 @@ mod tests {
     fn returns_stdout_while_draining_a_full_stderr() {
         // About 160 KB of stderr, far more than a pipe holds.
         let line = "x".repeat(80);
-        let script = format!("(for /L %i in (1,1,2000) do @echo {line} 1>&2) & echo done");
-        let out = capture(cmd(&script), LONG, 1000).unwrap();
+        let script = if cfg!(windows) {
+            format!("(for /L %i in (1,1,2000) do @echo {line} 1>&2) & echo done")
+        } else {
+            format!("i=0; while [ $i -lt 2000 ]; do echo {line} 1>&2; i=$((i+1)); done; echo done")
+        };
+        let out = capture(shell(&script), LONG, 1000).unwrap();
         assert_eq!(out.trim_ascii(), b"done");
     }
 
     #[test]
     fn failure_names_the_exit_code_and_no_output() {
-        let script = "echo hunter2& echo hunter2 1>&2& exit 3";
-        let error = capture(cmd(script), LONG, 1000).unwrap_err();
+        let script = if cfg!(windows) {
+            "echo hunter2& echo hunter2 1>&2& exit 3"
+        } else {
+            "echo hunter2; echo hunter2 1>&2; exit 3"
+        };
+        let error = capture(shell(script), LONG, 1000).unwrap_err();
         assert!(matches!(error, Error::ShowConfigFailed(3)));
         let text = format!("{error} {error:?}");
         assert!(!text.contains("hunter2") && text.contains('3'));
@@ -169,19 +183,30 @@ mod tests {
 
     #[test]
     fn stops_at_the_output_limit() {
-        let out = capture(cmd("echo 12345678"), LONG, 10).unwrap();
-        assert_eq!(out, b"12345678\r\n");
-        let endless = "for /L %i in (0,0,1) do @echo 12345678";
-        let result = capture(cmd(endless), LONG, 10);
+        // Ten bytes.
+        let (line, endless, expected) = if cfg!(windows) {
+            let endless = "for /L %i in (0,0,1) do @echo 12345678";
+            ("echo 12345678", endless, b"12345678\r\n")
+        } else {
+            let endless = "while :; do echo 123456789; done";
+            ("echo 123456789", endless, b"123456789\n")
+        };
+        let out = capture(shell(line), LONG, 10).unwrap();
+        assert_eq!(out, expected);
+        let result = capture(shell(endless), LONG, 10);
         assert!(matches!(result, Err(Error::ConfigTooBig)));
     }
 
     #[test]
     fn kills_a_process_that_takes_too_long() {
         let started = Instant::now();
-        let mut ping = Command::new("ping");
-        ping.args(["-n", "30", "127.0.0.1"]);
-        let result = capture(ping, Duration::from_millis(300), 100_000);
+        let mut slow = Command::new(if cfg!(windows) { "ping" } else { "/bin/sleep" });
+        slow.args(if cfg!(windows) {
+            &["-n", "30", "127.0.0.1"][..]
+        } else {
+            &["30"]
+        });
+        let result = capture(slow, Duration::from_millis(300), 100_000);
         assert!(matches!(result, Err(Error::ShowConfigTimeout)));
         assert!(started.elapsed() < Duration::from_secs(10));
     }

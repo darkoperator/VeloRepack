@@ -15,6 +15,7 @@ use std::sync::Arc;
 use gpui_kit::{AppContext as _, Context, Task};
 use velorepack_core::Error;
 use velorepack_core::catalog::{Catalog, TRIAGE};
+use velorepack_core::platform::needs_download;
 use velorepack_core::settings::{
     HIGH_LEVEL, Protection, Settings, Triage, changes, normalise_drive, normalise_extra_path,
 };
@@ -493,18 +494,6 @@ pub fn same_drive(a: &str, b: &str) -> bool {
     drive_name(a) == drive_name(b)
 }
 
-/// Whether reading the file makes Windows fetch it first, as with files kept in iCloud.
-fn needs_download(path: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt as _;
-    std::fs::metadata(path).is_ok_and(|file| is_online_only(file.file_attributes()))
-}
-
-fn is_online_only(attributes: u32) -> bool {
-    const OFFLINE: u32 = 0x1000;
-    const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
-    attributes & (OFFLINE | RECALL_ON_DATA_ACCESS) != 0
-}
-
 #[cfg(test)]
 mod tests {
     use velorepack_core::settings::IisState;
@@ -729,13 +718,5 @@ mod tests {
         let old = fake_collector(AMD64, Some(OLD), &sample().to_bytes());
         let app = opened(&with_bundled_tool(old, "WinPmem"));
         assert!(!app.view_only() && !app.can_save());
-    }
-
-    #[test]
-    fn files_that_must_be_downloaded_are_recognised() {
-        // Archive; archive and offline; archive, sparse, reparse point and recall.
-        for (attributes, online_only) in [(0x20, false), (0x1020, true), (0x40_0620, true)] {
-            assert_eq!(is_online_only(attributes), online_only, "{attributes:x}");
-        }
     }
 }

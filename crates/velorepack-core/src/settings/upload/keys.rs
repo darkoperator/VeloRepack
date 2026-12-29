@@ -155,16 +155,28 @@ fn bits(number: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
+    #[cfg(windows)]
+    use std::path::PathBuf;
     use std::process::Command;
 
     use super::*;
 
-    fn keygen(folder: &Path, args: &[&str]) -> (String, String) {
+    #[cfg(windows)]
+    fn ssh_keygen() -> Command {
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        Command::new(system.join(r"System32\OpenSSH\ssh-keygen.exe"))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ssh_keygen() -> Command {
+        Command::new("/usr/bin/ssh-keygen")
+    }
+
+    fn keygen(folder: &Path, args: &[&str]) -> (String, String) {
         let file = folder.join("key");
         let _ = std::fs::remove_file(&file);
-        let done = Command::new(system.join(r"System32\OpenSSH\ssh-keygen.exe"))
+        let done = ssh_keygen()
             .args(["-q", "-C", "made for a test"])
             .args(args)
             .arg("-f")
@@ -191,6 +203,10 @@ mod tests {
             ("rsa", "3072"),
             ("dsa", "1024"),
         ] {
+            // Newer versions, such as that of macOS, no longer make such keys.
+            if kind == "dsa" && cfg!(target_os = "macos") {
+                continue;
+            }
             for format in ["RFC4716", "PEM", "PKCS8"] {
                 // It has no such form of an ed25519 key.
                 if (kind, format) == ("ed25519", "PKCS8") {

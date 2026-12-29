@@ -1,15 +1,19 @@
+#[cfg(windows)]
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
+#[cfg(windows)]
 use std::process::Command;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
-use super::files::{create_temp, explain};
+use super::files::create_temp;
+#[cfg(windows)]
+use super::files::explain;
 use super::guard::check_destination;
 use super::*;
 use crate::base::hex;
@@ -277,7 +281,9 @@ fn too_large_settings_are_refused() {
     }
 }
 
+#[cfg(windows)]
 fn short_name(path: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
     let long: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut short = [0u16; 1024];
@@ -287,6 +293,14 @@ fn short_name(path: &Path) -> PathBuf {
     std::ffi::OsString::from_wide(&short[..len as usize]).into()
 }
 
+/// Makes a second way to a folder.
+#[cfg(target_os = "macos")]
+fn junction(link: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// Makes a second way to a folder that needs no special rights.
+#[cfg(windows)]
 fn junction(link: &Path, target: &Path) {
     let made = Command::new("cmd")
         .args(["/d", "/c", "mklink", "/J"])
@@ -311,21 +325,29 @@ fn refuses_source_and_base() {
         case.source.to_string_lossy().to_uppercase().into(),
         folder.join("..").join("in").join(&name),
         case.source.canonicalize().unwrap(),
-        // The same as the long name where Windows makes no short names.
-        short_name(&case.source),
         hard_link,
         root.join("junction").join(&name),
     ];
     let symlink = root.join("symlink.exe");
-    // Needs developer mode or administrator rights.
-    if std::os::windows::fs::symlink_file(&case.source, &symlink).is_ok() {
-        others.push(symlink);
+    #[cfg(windows)]
+    {
+        // The same as the long name where Windows makes no short names.
+        others.push(short_name(&case.source));
+        // Needs developer mode or administrator rights.
+        if std::os::windows::fs::symlink_file(&case.source, &symlink).is_ok() {
+            others.push(symlink);
+        }
+        // A share of this drive, which only administrators can open.
+        let text = case.source.to_string_lossy().into_owned();
+        let share = PathBuf::from(format!(r"\\localhost\{}${}", &text[..1], &text[2..]));
+        if share.exists() {
+            others.push(share);
+        }
     }
-    // A share of this drive, which only administrators can open.
-    let text = case.source.to_string_lossy().into_owned();
-    let share = PathBuf::from(format!(r"\\localhost\{}${}", &text[..1], &text[2..]));
-    if share.exists() {
-        others.push(share);
+    #[cfg(target_os = "macos")]
+    {
+        std::os::unix::fs::symlink(&case.source, &symlink).unwrap();
+        others.push(symlink);
     }
     for dest in others {
         case.dest = dest;
@@ -375,6 +397,16 @@ fn the_base_folder_is_off_limits() {
     assert!(check(&case.dir.path().join("out")).is_ok());
     let unused = case.dir.path().join("no store yet");
     assert!(check_destination(&case.dest, &case.source, b"", Some(&unused)).is_ok());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_saved_collector_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = Case::new();
+    let saved = case.save();
+    let mode = fs::metadata(saved.path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 #[test]
@@ -445,7 +477,7 @@ fn output_vanishing_is_explained() {
         assert!(text.contains(&*case.dest.to_string_lossy()), "{text}");
     }
 }
-
+#[cfg(windows)]
 #[test]
 fn antivirus_errors_are_recognised() {
     let path = Path::new(r"C:\out\new.exe");
@@ -478,7 +510,7 @@ fn the_saved_file_is_checked_once_more() {
         Err(Error::ChangedAfterSave { .. })
     ));
 }
-
+#[cfg(windows)]
 #[test]
 fn a_dest_in_use_is_left_alone() {
     let case = Case::new();
@@ -504,7 +536,7 @@ fn a_dest_in_use_is_left_alone() {
     let error = case.save_with(&Fake(honest)).expect_err("saved");
     assert!(matches!(error, Error::OutputLocked { .. }), "{error}");
 }
-
+#[cfg(windows)]
 #[test]
 fn an_unfinished_file_that_stays_behind_is_named() {
     let case = Case::new();
@@ -714,11 +746,7 @@ fn only_the_agreed_file_is_replaced() {
 fn a_file_that_changes_while_it_is_set_aside_comes_back() {
     for link in LINKS {
         let (dir, temp, dest) = ready_to_publish();
-        let mut writer = File::options()
-            .append(true)
-            .share_mode(7)
-            .open(&dest)
-            .unwrap();
+        let mut writer = File::options().append(true).open(&dest).unwrap();
         let old = agreed(&dest, true);
         let check = || Ok(io::Write::write_all(&mut writer, b" and more")?);
         let error = publish(&temp, &dest, old, link, check).expect_err("saved");
@@ -788,6 +816,20 @@ enum Mishap {
     Gone,
 }
 
+/// Until the file that this returns is closed.
+#[cfg(windows)]
+fn make_unreadable(path: &Path) -> io::Result<File> {
+    File::options().read(true).share_mode(0).open(path)
+}
+
+#[cfg(target_os = "macos")]
+fn make_unreadable(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::PermissionsExt;
+    let file = File::open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o0))?;
+    Ok(file)
+}
+
 /// Publishes over "old", or as a new file if there is no `link`, and has the last check fail.
 fn mishap(what: Mishap, link: Option<Link>) -> (TempDir, PathBuf, Error) {
     let (dir, temp, dest) = ready_to_publish();
@@ -803,7 +845,7 @@ fn mishap(what: Mishap, link: Option<Link>) -> (TempDir, PathBuf, Error) {
         match what {
             Mishap::Changed => fs::write(&dest, "changed")?,
             Mishap::Unreadable => {
-                held = Some(File::options().read(true).share_mode(0).open(&dest)?);
+                held = Some(make_unreadable(&dest)?);
             }
             Mishap::Gone => fs::remove_file(&dest)?,
         }
@@ -863,7 +905,7 @@ fn the_previous_file_comes_back_if_the_last_check_fails() {
         }
     }
 }
-
+#[cfg(windows)]
 #[test]
 fn a_previous_file_that_cannot_be_put_back_is_named() {
     let (_dir, dest, error) = mishap(Mishap::Unreadable, Some(LINKS[0]));
@@ -890,7 +932,7 @@ fn a_failed_move_leaves_the_previous_file() {
         assert_eq!(count(&dir), 1);
     }
 }
-
+#[cfg(windows)]
 #[test]
 fn a_previous_file_that_cannot_be_deleted_is_reported() {
     let (_dir, temp, dest) = ready_to_publish();
@@ -934,6 +976,7 @@ fn a_file_that_takes_the_place_of_the_agreed_one_survives() {
 }
 
 /// It could be written to at any moment, also right before it is deleted.
+#[cfg(windows)]
 #[test]
 fn a_previous_file_that_is_open_for_writing_is_kept() {
     for link in LINKS {
@@ -950,7 +993,7 @@ fn a_previous_file_that_is_open_for_writing_is_kept() {
         assert_eq!(fs::read(&dest).unwrap(), b"new");
     }
 }
-
+#[cfg(windows)]
 #[test]
 fn a_write_protected_dest_is_left_alone() {
     let case = Case::new();
@@ -967,6 +1010,7 @@ fn a_write_protected_dest_is_left_alone() {
 }
 
 /// Windows lets a running program's file be replaced while it has a second name, but not deleted.
+#[cfg(windows)]
 #[test]
 fn a_running_previous_file_is_reported() {
     let (dir, temp, dest) = ready_to_publish();

@@ -4,6 +4,7 @@ pub mod base;
 pub mod catalog;
 pub mod config;
 pub mod container;
+pub mod platform;
 pub mod save;
 pub mod settings;
 #[cfg(any(test, feature = "test-support"))]

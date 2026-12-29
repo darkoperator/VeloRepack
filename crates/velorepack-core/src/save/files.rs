@@ -3,19 +3,17 @@
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use tempfile::TempPath;
-use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, MoveFileExW};
 
 use super::{Existing, IfExists};
 use crate::Error;
-use crate::base::{FILE_SHARE_READ, hex};
+use crate::base::hex;
+use crate::platform::{create_locked, is_antivirus, is_in_use, open_unwritable, rename_new};
 
 /// A new file, deleted on drop. Its name does not end in `.exe`, so that nobody starts it before
 /// it is complete.
@@ -23,13 +21,7 @@ pub(super) fn create_temp(folder: &Path) -> io::Result<(File, TempPath)> {
     let temp = tempfile::Builder::new()
         .prefix("velorepack-unfinished-")
         .suffix(".partial")
-        .make_in(folder, |path| {
-            File::options()
-                .write(true)
-                .create_new(true)
-                .share_mode(FILE_SHARE_READ)
-                .open(path)
-        })?;
+        .make_in(folder, create_locked)?;
     Ok(temp.into_parts())
 }
 
@@ -126,12 +118,8 @@ pub(super) fn publish(
         (Ok(()), Aside::Nothing) => Ok(None),
         (Ok(()), _) => {
             // While this is open nobody can write to the file. If somebody still can, it stays.
-            let locked = patiently(|| {
-                File::options()
-                    .read(true)
-                    .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-                    .open(&previous)
-            });
+            // macOS can't tell, so there only a change that has already been made counts.
+            let locked = patiently(|| open_unwritable(&previous));
             let is_final = locked.is_ok() && is_agreed();
             if !is_final && fs::symlink_metadata(&previous).is_ok() {
                 return Ok(Some(previous));
@@ -214,25 +202,6 @@ fn unconfirmed(dest: &Path, cause: Error) -> Error {
     }
 }
 
-/// Renames a file in one step, and fails if `to` exists. `fs::rename` would replace it.
-fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    let (from, to) = (wide(from)?, wide(to)?);
-    // SAFETY: both strings end in a zero and live until the call returns.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// The path for a Windows call, in the `\\?\` form that has no length limit.
-fn wide(path: &Path) -> io::Result<Vec<u16>> {
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(ErrorKind::InvalidInput.into());
-    };
-    let path = fs::canonicalize(folder)?.join(name);
-    Ok(path.as_os_str().encode_wide().chain([0]).collect())
-}
-
 /// Checks that the saved file is there, as antivirus may act only once it has its final name.
 pub(super) fn confirm(path: &Path, sha256: &str) -> Result<(), Error> {
     let saved = patiently(|| fs::read(path)).map_err(|e| match explain(e, path) {
@@ -257,19 +226,15 @@ pub(super) fn discard(temp: &Path, cause: Error) -> Error {
     }
 }
 
-const ERROR_SHARING_VIOLATION: i32 = 32;
-
 /// Says what a file error means for the output, which is or will be at `path`.
 pub(super) fn explain(e: io::Error, path: &Path) -> Error {
-    const ERROR_VIRUS_INFECTED: i32 = 225;
-    const ERROR_VIRUS_DELETED: i32 = 226;
     let path = path.to_owned();
-    match e.raw_os_error() {
-        Some(ERROR_VIRUS_INFECTED | ERROR_VIRUS_DELETED) => Error::OutputRemoved { path },
-        Some(ERROR_SHARING_VIOLATION) => Error::OutputLocked { path },
+    match e {
+        e if is_antivirus(&e) => Error::OutputRemoved { path },
+        e if is_in_use(&e) => Error::OutputLocked { path },
         // The file or its folder was there a moment ago.
-        _ if e.kind() == ErrorKind::NotFound => Error::OutputRemoved { path },
-        _ => e.into(),
+        e if e.kind() == ErrorKind::NotFound => Error::OutputRemoved { path },
+        e => e.into(),
     }
 }
 
@@ -277,10 +242,7 @@ pub(super) fn explain(e: io::Error, path: &Path) -> Error {
 pub(super) fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..20 {
         match attempt() {
-            Err(e)
-                if e.kind() == ErrorKind::PermissionDenied
-                    || e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) =>
-            {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied || is_in_use(&e) => {
                 thread::sleep(Duration::from_millis(100));
             }
             done => return done,

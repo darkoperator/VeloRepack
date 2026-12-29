@@ -1,6 +1,7 @@
 //! Times on the user's clock.
 
 use std::ptr;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -20,8 +21,14 @@ pub fn now() -> (i32, u8, u8, u8, u8) {
     )
 }
 
-/// `2026-12-28 14:12:05` for a time as Windows keeps it for files, in units of 100 ns.
-pub fn show(file_time: u64) -> Option<String> {
+/// Seconds from 1601, where Windows starts to count, to 1970.
+const TO_1970: Duration = Duration::from_secs(11_644_473_600);
+
+/// `2026-12-28 14:12:05`
+pub fn show(at: SystemTime) -> Option<String> {
+    let since_1601 = at.duration_since(UNIX_EPOCH.checked_sub(TO_1970)?).ok()?;
+    // Windows counts in units of 100 ns.
+    let file_time = u64::try_from(since_1601.as_nanos() / 100).ok()?;
     let file_time = FILETIME {
         dwLowDateTime: file_time as u32,
         dwHighDateTime: (file_time >> 32) as u32,
@@ -48,9 +55,11 @@ mod tests {
     #[test]
     fn a_file_time_is_shown_as_a_date() {
         // Noon UTC on 2026-06-15, which is that day or the next everywhere.
-        let shown = show(134_259_984_000_000_000).unwrap();
+        let shown = show(UNIX_EPOCH + Duration::from_secs(1_781_524_800)).unwrap();
         assert!(shown.starts_with("2026-06-1"), "{shown}");
         assert_eq!(shown.len(), "2026-06-15 12:00:00".len());
-        assert_eq!(show(u64::MAX), None);
+        // Earlier than Windows can tell.
+        let early = UNIX_EPOCH.checked_sub(TO_1970 + Duration::from_secs(86_400));
+        assert_eq!(early.and_then(show), None);
     }
 }

@@ -1,14 +1,11 @@
 //! The clean, official Velociraptor exe that every save goes onto: getting it,
 //! proving it is genuine, and using it to read a collector's settings back.
 
-mod authenticode;
 mod download;
 mod run;
 
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufReader, ErrorKind, Read, Seek, Write};
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -19,6 +16,7 @@ use sha2::{Digest, Sha256};
 use tempfile::TempPath;
 
 use crate::Error;
+use crate::platform::{app_data_root, create_locked, is_in_use, open_locked, signed_by};
 
 /// The one release this version of the app accepts.
 pub struct Pin {
@@ -39,8 +37,6 @@ const SIGNER: &str = "Rapid7 LLC";
 const EXE_NAME: &str = "velociraptor-v0.77.6-windows-amd64.exe";
 const TEMP_PREFIX: &str = "partial-";
 const TEMP_SUFFIX: &str = ".tmp";
-/// Win32 `FILE_SHARE_READ`: others may read the open file, not write, rename or delete it.
-pub(crate) const FILE_SHARE_READ: u32 = 1;
 /// Unused temp files older than this were left by a run that crashed.
 const LEFTOVER_AGE: Duration = Duration::from_secs(60 * 60);
 
@@ -65,27 +61,26 @@ struct Temp {
 /// For an import, which can't be cancelled.
 static NEVER: AtomicBool = AtomicBool::new(false);
 
-/// `%LOCALAPPDATA%\VeloRepack`
+/// `%LOCALAPPDATA%\VeloRepack`, or `~/Library/Application Support/VeloRepack` on macOS.
 pub fn app_folder() -> Result<PathBuf, Error> {
-    app_folder_in(std::env::var_os("LOCALAPPDATA"))
+    app_folder_in(app_data_root())
 }
 
-fn app_folder_in(local_app_data: Option<OsString>) -> Result<PathBuf, Error> {
-    let root = local_app_data
-        .map(PathBuf::from)
+fn app_folder_in(root: Option<PathBuf>) -> Result<PathBuf, Error> {
+    let root = root
         .filter(|root| root.is_absolute())
         .ok_or(Error::NoAppData)?;
     Ok(root.join("VeloRepack"))
 }
 
 impl BaseStore {
-    /// `%LOCALAPPDATA%\VeloRepack\base`
+    /// The folder `base` in `app_folder`.
     pub fn default_location() -> Result<Self, Error> {
-        Self::under(std::env::var_os("LOCALAPPDATA"))
+        Self::under(app_data_root())
     }
 
-    fn under(local_app_data: Option<OsString>) -> Result<Self, Error> {
-        Ok(Self::at(app_folder_in(local_app_data)?.join("base")))
+    fn under(root: Option<PathBuf>) -> Result<Self, Error> {
+        Ok(Self::at(app_folder_in(root)?.join("base")))
     }
 
     pub fn at(dir: PathBuf) -> Self {
@@ -169,8 +164,8 @@ impl BaseStore {
         if copy_hashed(exe.take(pin.exe_len + 1), &mut temp.file)? != pin.exe_sha256 {
             return Err(Error::NotOfficialBase);
         }
-        let signer = authenticode::signer_organisation(&temp.file, &temp.path);
-        if signer.as_deref() != Some(SIGNER) {
+        // Where the system can't check it, the pinned hash alone has to do.
+        if signed_by(SIGNER, &temp.file, &temp.path) == Some(false) {
             return Err(Error::BaseSignature);
         }
         if cancel.load(Ordering::Relaxed) {
@@ -196,14 +191,7 @@ impl BaseStore {
         let (file, path) = tempfile::Builder::new()
             .prefix(TEMP_PREFIX)
             .suffix(TEMP_SUFFIX)
-            .make_in(&self.dir, |path| {
-                File::options()
-                    .read(true)
-                    .write(true)
-                    .create_new(true)
-                    .share_mode(FILE_SHARE_READ)
-                    .open(path)
-            })?
+            .make_in(&self.dir, create_locked)?
             .into_parts();
         Ok(Temp { file, path })
     }
@@ -248,14 +236,6 @@ impl BaseExe {
     }
 }
 
-/// Opens a file so that nobody can write, rename or delete it until it is closed.
-fn open_locked(path: &Path) -> io::Result<File> {
-    File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .open(path)
-}
-
 /// Opens and locks the stored exe. A rename gives a file its new name a moment before it closes
 /// its own handle, which has the right to delete the file. Until then a lock that forbids
 /// deletion is refused, so if another import has just put the exe in place, this waits for that
@@ -264,7 +244,7 @@ fn open_stored(path: &Path) -> io::Result<File> {
     let start = Instant::now();
     loop {
         match open_locked(path) {
-            Err(e) if is_sharing_violation(&e) && start.elapsed() < Duration::from_secs(2) => {
+            Err(e) if is_in_use(&e) && start.elapsed() < Duration::from_secs(2) => {
                 thread::sleep(Duration::from_millis(10));
             }
             result => return result,
@@ -279,11 +259,6 @@ fn open_verified(path: &Path) -> Result<File, Error> {
         return Err(Error::BaseTampered);
     }
     Ok(file)
-}
-
-fn is_sharing_violation(error: &io::Error) -> bool {
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
 }
 
 /// Copies everything and returns the SHA-256 of what was copied.
@@ -312,8 +287,7 @@ fn move_into_place(mut temp: TempPath, target: &Path) -> io::Result<()> {
             Ok(()) => return Ok(()),
             Err(failed) => failed,
         };
-        let locked = failed.error.kind() == ErrorKind::PermissionDenied
-            || is_sharing_violation(&failed.error);
+        let locked = failed.error.kind() == ErrorKind::PermissionDenied || is_in_use(&failed.error);
         tries += 1;
         if !locked || tries == 20 {
             return Err(failed.error);

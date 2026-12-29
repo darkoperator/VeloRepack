@@ -9,8 +9,8 @@ mod tests;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::windows::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
@@ -50,17 +50,17 @@ pub enum IfExists {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Existing {
     pub size: u64,
-    /// As Windows keeps it, in units of 100 ns.
-    pub modified: u64,
+    pub modified: SystemTime,
 }
 
 impl Existing {
-    /// The file at `path`, if there is one that could be replaced and Windows tells about it.
+    /// The file at `path`, if there is one that could be replaced and the system tells about it.
     pub fn at(path: &Path) -> Option<Self> {
         let file = fs::symlink_metadata(path).ok()?;
-        (!file.is_dir()).then(|| Self {
-            size: file.file_size(),
-            modified: file.last_write_time(),
+        let modified = file.modified().ok()?;
+        (!file.is_dir()).then_some(Self {
+            size: file.len(),
+            modified,
         })
     }
 }
