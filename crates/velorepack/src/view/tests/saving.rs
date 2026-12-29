@@ -877,7 +877,11 @@ fn a_base_can_be_imported(cx: &mut TestAppContext) {
     };
     world.set(|parts| parts.error = Some(Error::NotOfficialBase));
     import(&mut ui);
-    assert_eq!(ui.words("base-error"), Error::NotOfficialBase.to_string());
+    #[cfg(windows)]
+    let text = "This isn't the official Velociraptor 0.77.6 Windows amd64 exe.";
+    #[cfg(not(windows))]
+    let text = "This isn't one of the two official Velociraptor 0.77.6 files that are needed.";
+    assert_eq!(ui.words("base-error"), text);
     import(&mut ui);
     assert!(ui.there("open") && !ui.there("import"));
     assert_eq!(world.set(|parts| parts.imports.len()), 2);

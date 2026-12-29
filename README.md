@@ -5,8 +5,9 @@ saves a new collector onto the official Velociraptor v0.77.6 exe (64-bit Windows
 it is never run and never changed.
 
 The app runs on 64-bit Windows and on Macs with Apple silicon (macOS 12 or newer). On both it handles collectors for
-Windows only. The macOS app was tested on a Mac with macOS 26 on 2026-12-29. A collector made on that Mac was
-byte for byte the same as one made on Windows with the same changes, and ran to the end on a Windows 10 VM.
+Windows only. The macOS app was tested on a Mac with macOS 26 on 2026-12-29. A collector made on that Mac
+with the command-line example, not saved in the app, was byte for byte the same as one made on Windows with the same
+changes, and ran to the end on a Windows 10 VM.
 
 **A collector starts collecting as soon as it is run.** Never run one, old or new, on a computer where you don't want
 a collection. Read the [warnings](#warnings) before you use a saved collector in a case.
@@ -152,8 +153,9 @@ permissions or https.
 
 - Velociraptor writes its command line, with the path of the exe, to the Windows Application event log each time it
   starts. That happens on the target, and on your computer when VeloRepack has the official exe check a new collector.
-- If a save is killed (for example by a power cut), two files can remain in the destination folder. Both can hold
-  passwords and credentials. `velorepack-unfinished-*.partial` is the unfinished new collector: don't use it.
+- If a save is killed (for example by a power cut, or by Quit in the Dock menu), two files can remain in the
+  destination folder. Both can hold passwords and credentials.
+  `velorepack-unfinished-*.partial` is the unfinished new collector: don't use it.
   `velorepack-unfinished-*.previous` is the file that was being replaced, and **it can be the only copy left**.
   Before you delete either:
   1. Check that the file you were saving to exists and is the one you want.
@@ -169,7 +171,8 @@ where it did, every file inside passed 7-Zip's own check.
 **On a Mac**
 
 - Quit in the Dock menu, logging out and shutting down don't ask about unsaved changes. Cmd-Q and closing the window
-  do. Only the edits are lost, never the opened collector.
+  do. The edits are lost, never the opened collector. During a save, files with passwords can remain, and one of them
+  can be the only copy of the file being replaced: see "What stays behind" above.
 - A new collector can be read only by you, as it can hold passwords. Disks with exFAT or FAT, such as most USB sticks,
   and many network shares can't do that: whoever can use the disk can read the collector.
 - The window for choosing a file is a separate one. If you click VeloRepack's own window meanwhile, it can end up behind

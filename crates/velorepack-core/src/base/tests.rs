@@ -187,7 +187,14 @@ fn import_rejects_wrong_hash() {
     fs::write(&path, b"MZ some other program").unwrap();
     let error = store.import(&path).unwrap_err();
     assert!(matches!(error, Error::NotOfficialBase));
-    assert!(error.to_string().contains("official Velociraptor 0.77.6"));
+    #[cfg(windows)]
+    assert!(error.to_string().contains("0.77.6 Windows amd64"));
+    #[cfg(not(windows))]
+    assert!(
+        error
+            .to_string()
+            .contains("two official Velociraptor 0.77.6 files")
+    );
     assert_empty(&store);
 }
 
